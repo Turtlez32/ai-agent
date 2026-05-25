@@ -302,7 +302,7 @@ def run_http_check(name: str, check: dict[str, Any]) -> dict[str, Any]:
 
 
 @mcp.tool()
-def list_homelab_checks() -> list[dict[str, str]]:
+def list_homelab_checks() -> dict[str, Any]:
     """List the configured homelab checks that the model is allowed to run."""
     checks = list_checks()
     items = []
@@ -314,7 +314,12 @@ def list_homelab_checks() -> list[dict[str, str]]:
                 "description": str(check.get("description", "")),
             }
         )
-    return items
+
+    names = ", ".join(item["name"] for item in items) if items else "none configured"
+    return success_response(
+        summary=f"{len(items)} homelab check(s) available: {names}.",
+        data={"checks": items},
+    )
 
 
 @mcp.tool()
@@ -343,20 +348,28 @@ def ping_homelab() -> dict[str, Any]:
 
 
 @mcp.tool()
-def get_homelab_note(name: str) -> dict[str, str]:
+def get_homelab_note(name: str) -> dict[str, Any]:
     """Read a short note from the homelab config, such as host aliases or maintenance notes."""
     notes = load_config().get("notes", {})
     key = normalize_check_name(name)
     if key not in notes:
         available = ", ".join(sorted(notes)) or "none configured"
         raise ValueError(f"Unknown homelab note '{name}'. Available notes: {available}.")
-    return {"name": key, "content": str(notes[key])}
+    content = str(notes[key])
+    return success_response(
+        summary=f"Loaded homelab note '{key}'.",
+        data={"name": key, "content": content},
+    )
 
 
 @mcp.tool()
-def get_homelab_config_path() -> str:
+def get_homelab_config_path() -> dict[str, Any]:
     """Return the active homelab config path."""
-    return str(Path(os.environ.get("HOMELAB_CONFIG", str(DEFAULT_CONFIG_PATH))).resolve())
+    path = str(Path(os.environ.get("HOMELAB_CONFIG", str(DEFAULT_CONFIG_PATH))).resolve())
+    return success_response(
+        summary="Loaded active homelab config path.",
+        data={"path": path},
+    )
 
 
 @mcp.resource("homelab://checks")

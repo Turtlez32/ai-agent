@@ -116,9 +116,8 @@ function addBubble (role, content, toolEvents = []) {
       <div class="tool-block">
         <div class="tool-block-label">
           <span class="tool-tick ${te.ok ? 'ok' : 'err'}">${te.ok ? '✓' : '✗'}</span>
-          Tool · ${esc(te.tool_name)}
+          Tool · ${esc(te.display_name || te.tool_name)}
         </div>
-        <pre>${esc(te.summary)}</pre>
       </div>`).join('')
 
     wrap.innerHTML = `
@@ -138,6 +137,13 @@ function showTyping () {
   el.className = 'msg agent'
   el.innerHTML = `
     <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
+    <div class="tool-block loading">
+      <div class="tool-block-label">
+        <span class="tool-spinner"></span>
+        Tool · Working…
+      </div>
+      <div class="tool-block-note">Running the next check or tool call.</div>
+    </div>
     <div class="typing-indicator">
       <div class="dot"></div><div class="dot"></div><div class="dot"></div>
     </div>`

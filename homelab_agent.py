@@ -174,6 +174,10 @@ def execute_tool_call(tool_call: dict[str, Any]) -> tuple[str, str]:
         return name, json.dumps(result)
 
 
+def format_tool_display_name(tool_name: str) -> str:
+    return tool_name.replace("_", " ").upper()
+
+
 def list_tools() -> list[dict[str, Any]]:
     return TOOL_SCHEMAS
 
@@ -257,7 +261,11 @@ def run_agent_with_trace(
             parsed_result = json.loads(tool_result)
         except json.JSONDecodeError:
             parsed_result = tool_result
-        event = {"tool_name": tool_name, "result": parsed_result}
+        event = {
+            "tool_name": tool_name,
+            "display_name": format_tool_display_name(tool_name),
+            "result": parsed_result,
+        }
         if isinstance(parsed_result, dict):
             if "summary" in parsed_result:
                 event["summary"] = parsed_result.get("summary")
