@@ -1,0 +1,147 @@
+# Electron API Integration
+
+This project exposes a small local HTTP API for the homelab agent in [homelab_api.py](/Users/twadmin/repo/apps/AI-Agent/homelab_api.py).
+
+## Start the API
+
+```bash
+/opt/homebrew/bin/python3.11 /Users/twadmin/repo/apps/AI-Agent/homelab_api.py --host 127.0.0.1 --port 8765
+```
+
+The API is local-only by default and listens on:
+
+```text
+http://127.0.0.1:8765
+```
+
+## Endpoints
+
+### `GET /health`
+
+Use this to confirm the backend is running.
+
+Example response:
+
+```json
+{
+  "ok": true,
+  "service": "homelab-api",
+  "status": "ok"
+}
+```
+
+### `GET /tools`
+
+Returns the available homelab tools and their parameter schema.
+
+### `POST /chat`
+
+Send a prompt to the local homelab agent.
+
+Request body:
+
+```json
+{
+  "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
+  "model": "gemma4:e4b",
+  "base_url": "http://ai.turtleware.au:11434",
+  "max_iterations": 8,
+  "think": false
+}
+```
+
+Notes:
+
+- `prompt` is required
+- `model` is optional and defaults to `gemma4:e4b`
+- `base_url` is optional and can be either `http://host:11434` or `http://host:11434/v1`
+- `think` is optional and defaults to `false`
+
+Example response:
+
+```json
+{
+  "ok": true,
+  "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
+  "model": "gemma4:e4b",
+  "base_url": "http://ai.turtleware.au:11434/v1",
+  "answer": "All 6 nodes are reported as Ready, indicating good cluster health. The cluster currently consists of 3 control-plane nodes and 3 worker nodes, running Kubernetes version v1.30.2+k3s2.",
+  "tool_events": [
+    {
+      "tool_name": "run_homelab_check",
+      "summary": "All 6 nodes are Ready. Cluster has 3 control-plane node(s) and 3 worker node(s). Kubernetes version: v1.30.2+k3s2.",
+      "ok": true,
+      "result": {
+        "ok": true,
+        "summary": "All 6 nodes are Ready. Cluster has 3 control-plane node(s) and 3 worker node(s). Kubernetes version: v1.30.2+k3s2.",
+        "data": {
+          "name": "k3s_nodes",
+          "type": "command",
+          "command": "kubectl get nodes -o wide",
+          "exit_code": 0,
+          "stdout": "...",
+          "stderr": ""
+        },
+        "error": null
+      }
+    }
+  ],
+  "service": "homelab-api",
+  "normalized_base_url": "http://ai.turtleware.au:11434/v1"
+}
+```
+
+## Electron usage
+
+The frontend should call the API with `fetch`.
+
+Example renderer-side request:
+
+```ts
+const response = await fetch("http://127.0.0.1:8765/chat", {
+  method: "POST",
+  headers: {
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    prompt: 'Run the homelab check "server_ups" and summarize it.',
+    model: "gemma4:e4b",
+    base_url: "http://ai.turtleware.au:11434",
+    think: false,
+  }),
+});
+
+const data = await response.json();
+```
+
+Recommended UI mapping:
+
+- Show `answer` in the main assistant message
+- Show `tool_events[].summary` in a tool activity panel
+- Use `tool_events[].result.data` only for advanced inspection or developer mode
+
+## Suggested Electron flow
+
+1. Start the Python API when the app launches.
+2. Poll `GET /health` until it returns `ok: true`.
+3. Send chat prompts to `POST /chat`.
+4. Render `answer` in the chat transcript.
+5. Optionally render tool summaries and raw tool payloads in a side panel.
+
+## Minimal spawn example
+
+Main-process example:
+
+```ts
+import { spawn } from "node:child_process";
+
+const apiProcess = spawn("/opt/homebrew/bin/python3.11", [
+  "/Users/twadmin/repo/apps/AI-Agent/homelab_api.py",
+  "--host",
+  "127.0.0.1",
+  "--port",
+  "8765",
+]);
+```
+
+If you already have another process manager, you can run the API separately and let Electron connect to it.

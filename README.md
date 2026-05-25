@@ -1,93 +1,196 @@
-# agent
+# Local Tool-Calling Agent
 
+This workspace already has Python tools in:
 
+- `api_calling.py`
+- `cmd_calling.py`
+- `error_recovery.py`
+- `homelab_mcp_server.py`
 
-## Getting started
+`gemma_agent.py` turns those scripts into a single local agent that:
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+1. sends your message to a local OpenAI-compatible model server
+2. lets the model choose a Python tool
+3. runs the tool locally
+4. sends the tool result back to the model
+5. prints the final answer
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+It is designed for local servers like LM Studio at `http://127.0.0.1:1234/v1`.
 
-## Add your files
+## Quick start
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+List the tools the agent can use:
 
+```bash
+python3 gemma_agent.py --list-tools
 ```
-cd existing_repo
-git remote add origin https://gitlab.com/turtlewareau/agent.git
-git branch -M main
-git push -uf origin main
+
+List the models exposed by your local server:
+
+```bash
+python3 gemma_agent.py --list-models
 ```
 
-## Integrate with your tools
+Run one prompt:
 
-* [Set up project integrations](https://gitlab.com/turtlewareau/agent/-/settings/integrations)
+```bash
+python3 gemma_agent.py --model gemma4 "What files are in this folder and what time is it in Tokyo?"
+```
 
-## Collaborate with your team
+Run an interactive chat:
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+```bash
+python3 gemma_agent.py --model gemma4 --repl
+```
 
-## Test and Deploy
+## How it works
 
-Use the built-in continuous integration in GitLab.
+The agent imports `TOOL_FUNCTIONS` and `available_tools` from your existing scripts, merges them into one tool registry, and calls your model using the OpenAI-style `chat/completions` API.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+That means you can keep adding tools to those scripts as ordinary Python functions, then expose them by updating:
 
-***
+- `TOOL_FUNCTIONS`
+- `available_tools`
 
-# Editing this README
+## Config
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+Optional environment variables:
 
-## Suggestions for a good README
+```bash
+export LM_STUDIO_BASE_URL="http://127.0.0.1:1234/v1"
+export LM_STUDIO_MODEL="gemma4"
+```
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+Then you can run:
 
-## Name
-Choose a self-explaining name for your project.
+```bash
+python3 gemma_agent.py "Convert 100 USD to AUD"
+```
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+## Notes
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+- `cmd_calling.py` includes `execute_python_code`, which is powerful and not safe for untrusted users.
+- `api_calling.py` uses external APIs for weather, news, time, and currency.
+- `error_recovery.py` is useful as an example of a multi-step agent loop with recovery behavior.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+## MCP server for LM Studio and other agents
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+This repo now includes `homelab_mcp_server.py`, a small MCP server that:
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+- exposes your existing Python tools
+- adds config-driven homelab checks
+- supports `stdio` for desktop MCP hosts
+- supports HTTP transports for MCP clients that prefer networked servers
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+### Install MCP dependencies
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+```bash
+python3 -m pip install -r requirements-mcp.txt
+```
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+### Create your homelab config
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+```bash
+cp homelab_config.example.json homelab_config.json
+```
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+Then edit `homelab_config.json` and keep only the checks you want the model to be allowed to run.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+### Run the MCP server locally
 
-## License
-For open source projects, say how it is licensed.
+For LM Studio and most desktop hosts, use stdio:
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+```bash
+python3 homelab_mcp_server.py --transport stdio
+```
+
+For HTTP-based clients:
+
+```bash
+python3 homelab_mcp_server.py --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+### Add it to LM Studio
+
+LM Studio supports local MCP servers through `mcp.json`. Add an entry like this:
+
+```json
+{
+  "mcpServers": {
+    "homelab-tools": {
+      "command": "python3",
+      "args": [
+        "/Users/twadmin/repo/apps/AI-Agent/homelab_mcp_server.py",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "HOMELAB_CONFIG": "/Users/twadmin/repo/apps/AI-Agent/homelab_config.json"
+      }
+    }
+  }
+}
+```
+
+In LM Studio, open the Program sidebar and edit `mcp.json`, then reload MCPs.
+
+### Example homelab MCP tools
+
+- `list_homelab_checks`
+- `run_homelab_check`
+- `get_homelab_note`
+- `get_homelab_config_path`
+
+The `run_homelab_check` tool is intentionally allowlisted. The model can only run checks you define in `homelab_config.json`.
+
+## Direct Ollama CLI
+
+If you want to bypass OpenCode entirely, use `ollama_homelab_cli.py`. It talks directly to Ollama's OpenAI-compatible API and executes the homelab tools itself.
+
+List available tools:
+
+```bash
+python3 /Users/twadmin/repo/apps/AI-Agent/ollama_homelab_cli.py --list-tools
+```
+
+Run one prompt:
+
+```bash
+python3 /Users/twadmin/repo/apps/AI-Agent/ollama_homelab_cli.py \
+  --model gemma4:e4b \
+  --base-url http://ai.turtleware.au:11434/v1 \
+  "Run the homelab check \"k3s_nodes\" and summarize cluster health."
+```
+
+Run interactive mode:
+
+```bash
+python3 /Users/twadmin/repo/apps/AI-Agent/ollama_homelab_cli.py \
+  --model gemma4:e4b \
+  --base-url http://ai.turtleware.au:11434/v1 \
+  --repl
+```
+
+Optional flags:
+
+- `--verbose` prints each tool call and raw tool result
+- `--think false` asks Ollama not to expose thinking
+
+## Local HTTP API
+
+You can also run the homelab agent as a local HTTP service for desktop apps such as Electron.
+
+Start it with:
+
+```bash
+/opt/homebrew/bin/python3.11 /Users/twadmin/repo/apps/AI-Agent/homelab_api.py --host 127.0.0.1 --port 8765
+```
+
+Endpoints:
+
+- `GET /health`
+- `GET /tools`
+- `POST /chat`
+
+See [ELECTRON_API.md](/Users/twadmin/repo/apps/AI-Agent/ELECTRON_API.md) for integration details and request/response examples.
+\

@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Agent — Layout 1: Classic Sidebar</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg-base:       #0d0f14;
+      --bg-surface:    #13161e;
+      --bg-elevated:   #1a1e2a;
+      --bg-hover:      #1f2433;
+      --border:        #252a38;
+      --border-focus:  #2a5cff;
+      --blue:          #2a5cff;
+      --blue-dim:      #1a3dcc;
+      --blue-glow:     rgba(42, 92, 255, 0.18);
+      --blue-soft:     rgba(42, 92, 255, 0.12);
+      --agent-bg:      rgba(42, 92, 255, 0.08);
+      --agent-border:  rgba(42, 92, 255, 0.3);
+      --user-bg:       #1a1e2a;
+      --text-primary:  #e4e8f5;
+      --text-secondary:#8892aa;
+      --text-muted:    #4a5068;
+      --green:         #22d47a;
+      --amber:         #f5a623;
+      --red:           #ff4d6a;
+      --radius:        8px;
+      --radius-lg:     12px;
+      --sidebar-w:     280px;
+    }
+
+    html, body {
+      height: 100%;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      background: var(--bg-base);
+      color: var(--text-primary);
+    }
+
+    /* ── SHELL ── */
+    .shell {
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── SIDEBAR ── */
+    .sidebar {
+      width: var(--sidebar-w);
+      min-width: var(--sidebar-w);
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .sidebar-header {
+      padding: 18px 16px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo-mark {
+      width: 30px; height: 30px;
+      background: var(--blue);
+      border-radius: 7px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 15px; font-weight: 800; color: #fff; flex-shrink: 0;
+      box-shadow: 0 0 12px var(--blue-glow);
+    }
+
+    .logo-text {
+      font-size: 15px; font-weight: 700; color: var(--text-primary);
+      letter-spacing: -0.3px;
+    }
+    .logo-text span { color: var(--blue); }
+
+    .new-chat-btn {
+      margin: 14px 12px;
+      padding: 9px 14px;
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+      border-radius: var(--radius);
+      color: var(--blue);
+      font-size: 13px; font-weight: 600;
+      cursor: pointer;
+      display: flex; align-items: center; gap: 8px;
+      transition: background 0.15s, box-shadow 0.15s;
+    }
+    .new-chat-btn:hover {
+      background: rgba(42, 92, 255, 0.2);
+      box-shadow: 0 0 10px var(--blue-glow);
+    }
+    .new-chat-btn .icon { font-size: 16px; }
+
+    .sidebar-section-label {
+      padding: 10px 16px 6px;
+      font-size: 10px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1.2px;
+      color: var(--text-muted);
+    }
+
+    .history-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 8px 12px;
+    }
+    .history-list::-webkit-scrollbar { width: 4px; }
+    .history-list::-webkit-scrollbar-track { background: transparent; }
+    .history-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+    .history-item {
+      padding: 10px 10px;
+      border-radius: var(--radius);
+      cursor: pointer;
+      transition: background 0.12s;
+      margin-bottom: 2px;
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .history-item:hover { background: var(--bg-hover); }
+    .history-item.active {
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+    }
+
+    .history-item-title {
+      font-size: 13px; font-weight: 500;
+      color: var(--text-primary);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .history-item.active .history-item-title { color: var(--blue); }
+
+    .history-item-meta {
+      font-size: 11px; color: var(--text-muted);
+      display: flex; align-items: center; gap: 6px;
+    }
+
+    .status-dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .status-dot.green  { background: var(--green); box-shadow: 0 0 5px var(--green); }
+    .status-dot.amber  { background: var(--amber); }
+    .status-dot.muted  { background: var(--text-muted); }
+
+    .sidebar-footer {
+      padding: 12px;
+      border-top: 1px solid var(--border);
+    }
+
+    .agent-status-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .agent-status-row {
+      display: flex; align-items: center; gap: 8px; font-size: 12px;
+    }
+    .agent-status-label { color: var(--text-muted); }
+    .agent-status-value { color: var(--text-primary); font-weight: 500; margin-left: auto; }
+    .agent-status-value.live { color: var(--green); }
+
+    /* ── MAIN ── */
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg-base);
+    }
+
+    /* topbar */
+    .topbar {
+      height: 52px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center;
+      padding: 0 20px;
+      gap: 12px;
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+
+    .topbar-title {
+      font-size: 14px; font-weight: 600;
+      color: var(--text-primary);
+      flex: 1;
+    }
+    .topbar-title span { color: var(--text-secondary); font-weight: 400; }
+
+    .topbar-actions { display: flex; gap: 8px; }
+
+    .icon-btn {
+      width: 32px; height: 32px;
+      border-radius: var(--radius);
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 14px;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+    .icon-btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--blue);
+      color: var(--blue);
+    }
+
+    .model-badge {
+      padding: 4px 10px;
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+      border-radius: 20px;
+      font-size: 11px; font-weight: 600;
+      color: var(--blue);
+      letter-spacing: 0.3px;
+    }
+
+    /* chat area */
+    .chat-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px 32px;
+      display: flex; flex-direction: column; gap: 20px;
+    }
+    .chat-area::-webkit-scrollbar { width: 5px; }
+    .chat-area::-webkit-scrollbar-track { background: transparent; }
+    .chat-area::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+
+    /* messages */
+    .msg { display: flex; flex-direction: column; gap: 6px; max-width: 800px; }
+    .msg.user { align-self: flex-end; align-items: flex-end; }
+    .msg.agent { align-self: flex-start; align-items: flex-start; }
+
+    .msg-header {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.8px; color: var(--text-muted);
+    }
+    .msg-header .avatar {
+      width: 20px; height: 20px;
+      border-radius: 5px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 10px; font-weight: 800;
+    }
+    .avatar.agent-av { background: var(--blue); color: #fff; }
+    .avatar.user-av  { background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border); }
+
+    .msg-bubble {
+      padding: 12px 16px;
+      border-radius: var(--radius-lg);
+      line-height: 1.6;
+      font-size: 13.5px;
+    }
+    .msg.agent .msg-bubble {
+      background: var(--agent-bg);
+      border: 1px solid var(--agent-border);
+      border-top-left-radius: 4px;
+      color: var(--text-primary);
+    }
+    .msg.user .msg-bubble {
+      background: var(--user-bg);
+      border: 1px solid var(--border);
+      border-top-right-radius: 4px;
+      color: var(--text-primary);
+    }
+
+    .msg-bubble code {
+      background: rgba(0,0,0,0.35);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: 'Consolas', 'Fira Code', monospace;
+      font-size: 12.5px;
+      color: #7eb6ff;
+    }
+
+    /* tool call block */
+    .tool-block {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--blue);
+      border-radius: var(--radius);
+      padding: 10px 14px;
+      font-family: 'Consolas', 'Fira Code', monospace;
+      font-size: 12px;
+      color: var(--text-secondary);
+      display: flex; flex-direction: column; gap: 4px;
+      max-width: 640px;
+    }
+    .tool-block-label {
+      font-size: 10px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1px;
+      color: var(--blue);
+      display: flex; align-items: center; gap: 6px;
+    }
+    .tool-block-label .spinner {
+      width: 10px; height: 10px;
+      border: 1.5px solid var(--blue-soft);
+      border-top-color: var(--blue);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .tool-block pre { white-space: pre-wrap; word-break: break-all; color: var(--text-secondary); }
+
+    /* typing indicator */
+    .typing-indicator {
+      display: flex; align-items: center; gap: 5px;
+      padding: 12px 16px;
+      background: var(--agent-bg);
+      border: 1px solid var(--agent-border);
+      border-radius: var(--radius-lg);
+      border-top-left-radius: 4px;
+      width: fit-content;
+    }
+    .typing-indicator .dot {
+      width: 6px; height: 6px; border-radius: 50%;
+      background: var(--blue);
+      animation: bounce 1.2s ease infinite;
+    }
+    .typing-indicator .dot:nth-child(2) { animation-delay: 0.2s; }
+    .typing-indicator .dot:nth-child(3) { animation-delay: 0.4s; }
+    @keyframes bounce {
+      0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+      30% { transform: translateY(-5px); opacity: 1; }
+    }
+
+    /* ── INPUT AREA ── */
+    .input-wrapper {
+      padding: 16px 24px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+
+    .input-bar {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      display: flex; flex-direction: column;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      overflow: hidden;
+    }
+    .input-bar:focus-within {
+      border-color: var(--border-focus);
+      box-shadow: 0 0 0 3px var(--blue-glow);
+    }
+
+    .input-toolbar {
+      display: flex; align-items: center; gap: 6px;
+      padding: 8px 10px 0;
+    }
+
+    .tool-chip {
+      padding: 3px 9px;
+      background: var(--bg-hover);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      font-size: 11px; color: var(--text-secondary);
+      cursor: pointer;
+      transition: border-color 0.12s, color 0.12s;
+    }
+    .tool-chip:hover { border-color: var(--blue); color: var(--blue); }
+    .tool-chip.active { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); }
+
+    textarea {
+      background: transparent;
+      border: none; outline: none;
+      resize: none;
+      padding: 12px 14px;
+      color: var(--text-primary);
+      font-size: 13.5px;
+      font-family: inherit;
+      line-height: 1.6;
+      width: 100%;
+      min-height: 80px;
+    }
+    textarea::placeholder { color: var(--text-muted); }
+
+    .input-footer {
+      display: flex; align-items: center;
+      padding: 8px 10px 10px;
+      gap: 8px;
+    }
+
+    .input-hint { font-size: 11px; color: var(--text-muted); flex: 1; }
+
+    .send-btn {
+      padding: 8px 18px;
+      background: var(--blue);
+      border: none;
+      border-radius: var(--radius);
+      color: #fff;
+      font-size: 13px; font-weight: 600;
+      cursor: pointer;
+      display: flex; align-items: center; gap: 6px;
+      transition: background 0.15s, box-shadow 0.15s;
+    }
+    .send-btn:hover {
+      background: var(--blue-dim);
+      box-shadow: 0 0 14px var(--blue-glow);
+    }
+    .send-btn .arrow { font-size: 14px; }
+
+    .stop-btn {
+      padding: 8px 14px;
+      background: transparent;
+      border: 1px solid var(--red);
+      border-radius: var(--radius);
+      color: var(--red);
+      font-size: 12px; font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .stop-btn:hover { background: rgba(255,77,106,0.1); }
+  </style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- ── SIDEBAR ── -->
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="logo-mark">A</div>
+      <div class="logo-text"><span>Agent</span>Desk</div>
+    </div>
+
+    <button class="new-chat-btn">
+      <span class="icon">＋</span> New Session
+    </button>
+
+    <div class="sidebar-section-label">Recent Sessions</div>
+
+    <div class="history-list">
+
+      <div class="history-item active">
+        <div class="history-item-title">Refactor auth module</div>
+        <div class="history-item-meta">
+          <span class="status-dot green"></span>
+          Active · 2 min ago
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Fix PostgreSQL migration</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          Completed · 1h ago
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Generate API endpoint docs</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          Completed · 3h ago
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Debug websocket handler crash</div>
+        <div class="history-item-meta">
+          <span class="status-dot amber"></span>
+          Paused · Yesterday
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Scaffold new Next.js project</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          Completed · Yesterday
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Analyse Redis cache miss rates</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          Completed · 2 days ago
+        </div>
+      </div>
+
+      <div class="sidebar-section-label" style="padding-left:0; margin-top:8px;">Older</div>
+
+      <div class="history-item">
+        <div class="history-item-title">Write unit tests for billing</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          May 22
+        </div>
+      </div>
+
+      <div class="history-item">
+        <div class="history-item-title">Deploy pipeline review</div>
+        <div class="history-item-meta">
+          <span class="status-dot muted"></span>
+          May 20
+        </div>
+      </div>
+
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="agent-status-card">
+        <div class="agent-status-row">
+          <span class="agent-status-label">MCP Agent</span>
+          <span class="agent-status-value live">● Connected</span>
+        </div>
+        <div class="agent-status-row">
+          <span class="agent-status-label">Model</span>
+          <span class="agent-status-value">claude-sonnet-4-6</span>
+        </div>
+        <div class="agent-status-row">
+          <span class="agent-status-label">Tools</span>
+          <span class="agent-status-value">12 active</span>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ── MAIN ── -->
+  <div class="main">
+
+    <!-- topbar -->
+    <div class="topbar">
+      <div class="topbar-title">
+        Refactor auth module <span>/ Session #42</span>
+      </div>
+      <div class="model-badge">claude-sonnet-4-6</div>
+      <div class="topbar-actions">
+        <button class="icon-btn" title="Export">⬇</button>
+        <button class="icon-btn" title="Settings">⚙</button>
+      </div>
+    </div>
+
+    <!-- chat -->
+    <div class="chat-area">
+
+      <!-- user message -->
+      <div class="msg user">
+        <div class="msg-header">
+          <div class="avatar user-av">U</div>
+          You
+        </div>
+        <div class="msg-bubble">
+          Can you refactor the <code>authenticate()</code> function in <code>auth/middleware.py</code> to use the new JWT library we just added? Make sure to keep backward compat with existing tokens.
+        </div>
+      </div>
+
+      <!-- agent message -->
+      <div class="msg agent">
+        <div class="msg-header">
+          <div class="avatar agent-av">A</div>
+          Agent
+        </div>
+        <div class="msg-bubble">
+          Sure. Let me read the current implementation first so I understand the token structure and any existing edge cases before touching it.
+        </div>
+      </div>
+
+      <!-- tool call -->
+      <div class="msg agent" style="max-width:700px;">
+        <div class="tool-block">
+          <div class="tool-block-label">
+            <span class="spinner"></span>
+            Tool · read_file
+          </div>
+          <pre>path: "auth/middleware.py"</pre>
+        </div>
+      </div>
+
+      <!-- agent follow-up -->
+      <div class="msg agent">
+        <div class="msg-header">
+          <div class="avatar agent-av">A</div>
+          Agent
+        </div>
+        <div class="msg-bubble">
+          I can see the existing <code>authenticate()</code> uses <code>PyJWT 1.x</code> decode syntax. The new library uses a different API — <code>jwt.decode(token, key, algorithms=["HS256"])</code> and raises <code>jwt.ExpiredSignatureError</code> instead of the old exception. I'll refactor it now, keeping your legacy token fallback path intact.
+        </div>
+      </div>
+
+      <!-- typing -->
+      <div class="msg agent">
+        <div class="msg-header">
+          <div class="avatar agent-av">A</div>
+          Agent
+        </div>
+        <div class="typing-indicator">
+          <div class="dot"></div>
+          <div class="dot"></div>
+          <div class="dot"></div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ── INPUT ── -->
+    <div class="input-wrapper">
+      <div class="input-bar">
+        <div class="input-toolbar">
+          <div class="tool-chip active">@ File</div>
+          <div class="tool-chip">⚙ Tools</div>
+          <div class="tool-chip">📎 Attach</div>
+        </div>
+        <textarea placeholder="Ask the agent to read, write, run, or reason about your codebase…"></textarea>
+        <div class="input-footer">
+          <span class="input-hint">⏎ Send &nbsp;·&nbsp; Shift+⏎ Newline &nbsp;·&nbsp; @ to mention a file</span>
+          <button class="stop-btn">■ Stop</button>
+          <button class="send-btn">Send <span class="arrow">↑</span></button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+</body>
+</html>

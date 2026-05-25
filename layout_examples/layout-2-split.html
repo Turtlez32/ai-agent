@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Agent — Layout 2: Command Centre</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg-base:      #080b11;
+      --bg-surface:   #0f1320;
+      --bg-elevated:  #161b2c;
+      --bg-hover:     #1c2235;
+      --border:       #1e2540;
+      --border-hi:    #2a5cff;
+      --blue:         #2a5cff;
+      --blue-dim:     #1e46d4;
+      --blue-glow:    rgba(42, 92, 255, 0.2);
+      --blue-soft:    rgba(42, 92, 255, 0.1);
+      --pulse:        rgba(42, 92, 255, 0.05);
+      --agent-border: rgba(42, 92, 255, 0.28);
+      --text-primary: #dde4f5;
+      --text-secondary:#7a86a3;
+      --text-muted:   #3d4562;
+      --green:        #1de9a0;
+      --amber:        #f5a623;
+      --red:          #ff4060;
+      --cyan:         #30d5f5;
+      --radius:       7px;
+      --radius-lg:    11px;
+      --history-w:    240px;
+      --activity-w:   300px;
+    }
+
+    html, body {
+      height: 100%; overflow: hidden;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+      background: var(--bg-base);
+      color: var(--text-primary);
+    }
+
+    /* ── GLOBAL CHROME ── */
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── TITLE BAR ── */
+    .titlebar {
+      height: 44px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center;
+      padding: 0 16px;
+      gap: 12px;
+      flex-shrink: 0;
+      /* -webkit-app-region: drag; */  /* uncomment in Electron */
+    }
+
+    .tb-logo {
+      display: flex; align-items: center; gap: 8px;
+    }
+    .tb-logomark {
+      width: 26px; height: 26px;
+      background: var(--blue);
+      border-radius: 6px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 13px; font-weight: 900; color: #fff;
+      box-shadow: 0 0 10px var(--blue-glow);
+      flex-shrink: 0;
+    }
+    .tb-name { font-size: 13px; font-weight: 700; letter-spacing: -0.2px; }
+    .tb-name span { color: var(--blue); }
+
+    .tb-divider {
+      width: 1px; height: 20px;
+      background: var(--border);
+    }
+
+    .tb-session {
+      font-size: 12px; color: var(--text-secondary);
+      display: flex; align-items: center; gap: 6px;
+    }
+    .tb-session strong { color: var(--text-primary); }
+
+    .tb-spacer { flex: 1; }
+
+    .tb-status {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 11px; color: var(--text-secondary);
+    }
+    .live-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 6px var(--green);
+      animation: livepulse 2s ease infinite;
+    }
+    @keyframes livepulse {
+      0%,100% { opacity: 1; } 50% { opacity: 0.4; }
+    }
+
+    .tb-model-chip {
+      padding: 3px 9px;
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+      border-radius: 20px;
+      font-size: 10px; font-weight: 700; color: var(--blue);
+      letter-spacing: 0.4px;
+    }
+
+    .tb-icon-btn {
+      width: 28px; height: 28px;
+      background: transparent; border: 1px solid var(--border);
+      border-radius: 6px; color: var(--text-secondary);
+      cursor: pointer; font-size: 13px;
+      display: flex; align-items: center; justify-content: center;
+      transition: border-color 0.12s, color 0.12s;
+    }
+    .tb-icon-btn:hover { border-color: var(--blue); color: var(--blue); }
+
+    /* ── WORKSPACE ── */
+    .workspace {
+      flex: 1;
+      display: flex;
+      overflow: hidden;
+    }
+
+    /* ── HISTORY RAIL ── */
+    .history-rail {
+      width: var(--history-w);
+      min-width: var(--history-w);
+      background: var(--bg-surface);
+      border-right: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      overflow: hidden;
+    }
+
+    .rail-header {
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .rail-title {
+      font-size: 10px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1.2px;
+      color: var(--text-muted);
+    }
+    .rail-add-btn {
+      width: 22px; height: 22px;
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+      border-radius: 5px;
+      color: var(--blue); font-size: 14px; font-weight: 700;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background 0.12s;
+    }
+    .rail-add-btn:hover { background: rgba(42,92,255,0.2); }
+
+    .rail-search {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .rail-search input {
+      width: 100%;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px; color: var(--text-primary);
+      outline: none;
+    }
+    .rail-search input::placeholder { color: var(--text-muted); }
+    .rail-search input:focus { border-color: var(--border-hi); }
+
+    .rail-list {
+      flex: 1; overflow-y: auto;
+      padding: 6px 6px;
+    }
+    .rail-list::-webkit-scrollbar { width: 3px; }
+    .rail-list::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+    .rail-group-label {
+      font-size: 9px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 1px;
+      color: var(--text-muted);
+      padding: 8px 8px 4px;
+    }
+
+    .rail-item {
+      padding: 8px 9px;
+      border-radius: 6px;
+      cursor: pointer;
+      margin-bottom: 1px;
+      display: flex; align-items: flex-start; gap: 8px;
+      transition: background 0.1s;
+    }
+    .rail-item:hover { background: var(--bg-hover); }
+    .rail-item.active {
+      background: var(--blue-soft);
+      border: 1px solid var(--agent-border);
+    }
+
+    .rail-item-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      margin-top: 4px; flex-shrink: 0;
+    }
+    .rail-item-dot.g { background: var(--green); box-shadow: 0 0 5px var(--green); }
+    .rail-item-dot.a { background: var(--amber); }
+    .rail-item-dot.m { background: var(--text-muted); }
+
+    .rail-item-body { flex: 1; min-width: 0; }
+    .rail-item-name {
+      font-size: 12px; font-weight: 500;
+      color: var(--text-primary);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .rail-item.active .rail-item-name { color: var(--blue); }
+    .rail-item-time { font-size: 10px; color: var(--text-muted); margin-top: 2px; }
+
+    /* ── CENTRE SPLIT ── */
+    .centre {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      border-right: 1px solid var(--border);
+    }
+
+    /* context breadcrumb bar */
+    .context-bar {
+      height: 34px;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center;
+      padding: 0 16px; gap: 8px;
+      font-size: 11px; color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .context-bar .crumb { color: var(--text-secondary); }
+    .context-bar .crumb.active { color: var(--blue); }
+    .context-bar .sep { color: var(--text-muted); }
+
+    /* chat scroll area */
+    .chat-scroll {
+      flex: 1; overflow-y: auto;
+      padding: 20px 24px;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+    .chat-scroll::-webkit-scrollbar { width: 4px; }
+    .chat-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+    /* messages */
+    .msg { display: flex; gap: 10px; max-width: 100%; }
+    .msg.user { flex-direction: row-reverse; }
+
+    .msg-av {
+      width: 28px; height: 28px; border-radius: 7px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 11px; font-weight: 800; flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .av-agent { background: var(--blue); color: #fff; }
+    .av-user  { background: var(--bg-elevated); color: var(--text-secondary); border: 1px solid var(--border); }
+
+    .msg-col { display: flex; flex-direction: column; gap: 5px; min-width: 0; flex: 1; }
+    .msg.user .msg-col { align-items: flex-end; }
+
+    .msg-sender {
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.9px; color: var(--text-muted);
+    }
+
+    .msg-bubble {
+      padding: 11px 15px;
+      border-radius: var(--radius-lg);
+      font-size: 13px; line-height: 1.65;
+      max-width: 580px;
+    }
+    .msg.agent .msg-bubble {
+      background: var(--bg-elevated);
+      border: 1px solid var(--agent-border);
+      border-top-left-radius: 3px;
+    }
+    .msg.user .msg-bubble {
+      background: var(--blue-soft);
+      border: 1px solid rgba(42,92,255,0.25);
+      border-top-right-radius: 3px;
+      color: var(--text-primary);
+    }
+
+    code {
+      background: rgba(0,0,0,0.4);
+      padding: 1px 5px; border-radius: 4px;
+      font-family: 'Consolas','Fira Code',monospace;
+      font-size: 12px; color: #6eb4ff;
+    }
+
+    /* tool call inline */
+    .tool-call {
+      display: flex; flex-direction: column; gap: 5px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--blue);
+      border-radius: var(--radius);
+      padding: 9px 12px;
+      font-family: 'Consolas','Fira Code',monospace;
+      font-size: 11.5px;
+      max-width: 520px;
+    }
+    .tc-head {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 10px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 1px; color: var(--blue);
+    }
+    .tc-spin {
+      width: 9px; height: 9px;
+      border: 1.5px solid rgba(42,92,255,0.25);
+      border-top-color: var(--blue);
+      border-radius: 50%;
+      animation: spin 0.7s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .tc-body { color: var(--text-secondary); white-space: pre-wrap; }
+
+    /* typing */
+    .typing-row {
+      display: flex; align-items: center; gap: 4px;
+      padding: 10px 14px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--agent-border);
+      border-radius: var(--radius-lg); border-top-left-radius: 3px;
+      width: fit-content;
+    }
+    .tdot {
+      width: 5px; height: 5px; border-radius: 50%;
+      background: var(--blue);
+      animation: tdot 1.2s ease infinite;
+    }
+    .tdot:nth-child(2) { animation-delay: 0.18s; }
+    .tdot:nth-child(3) { animation-delay: 0.36s; }
+    @keyframes tdot {
+      0%,60%,100% { transform: translateY(0); opacity: 0.4; }
+      30% { transform: translateY(-4px); opacity: 1; }
+    }
+
+    /* ── INPUT ZONE ── */
+    .input-zone {
+      padding: 12px 16px 16px;
+      border-top: 1px solid var(--border);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+
+    .input-shell {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      display: flex; flex-direction: column;
+      overflow: hidden;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    .input-shell:focus-within {
+      border-color: var(--border-hi);
+      box-shadow: 0 0 0 3px var(--blue-glow);
+    }
+
+    .input-chips {
+      display: flex; gap: 6px; align-items: center;
+      padding: 8px 12px 0;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
+      border: 1px solid;
+      cursor: pointer;
+    }
+    .chip-file   { color: var(--cyan);  border-color: rgba(48,213,245,0.3);  background: rgba(48,213,245,0.06); }
+    .chip-tools  { color: var(--blue);  border-color: var(--agent-border);   background: var(--blue-soft); }
+    .chip-mode   { color: var(--amber); border-color: rgba(245,166,35,0.3);  background: rgba(245,166,35,0.06); }
+
+    .input-ta {
+      background: transparent; border: none; outline: none;
+      resize: none;
+      padding: 10px 14px;
+      font-size: 13px; font-family: inherit; line-height: 1.6;
+      color: var(--text-primary);
+      min-height: 72px; width: 100%;
+    }
+    .input-ta::placeholder { color: var(--text-muted); }
+
+    .input-bar-bottom {
+      display: flex; align-items: center;
+      padding: 6px 10px 10px;
+      gap: 8px;
+    }
+
+    .char-count { font-size: 10px; color: var(--text-muted); }
+    .spacer { flex: 1; }
+
+    .action-btn {
+      padding: 7px 14px;
+      border-radius: var(--radius);
+      font-size: 12px; font-weight: 600;
+      cursor: pointer;
+      display: flex; align-items: center; gap: 5px;
+      transition: background 0.12s, box-shadow 0.12s;
+    }
+    .btn-stop {
+      background: transparent;
+      border: 1px solid var(--red);
+      color: var(--red);
+    }
+    .btn-stop:hover { background: rgba(255,64,96,0.1); }
+    .btn-send {
+      background: var(--blue);
+      border: none; color: #fff;
+    }
+    .btn-send:hover {
+      background: var(--blue-dim);
+      box-shadow: 0 0 14px var(--blue-glow);
+    }
+
+    /* ── ACTIVITY PANEL ── */
+    .activity-panel {
+      width: var(--activity-w);
+      min-width: var(--activity-w);
+      background: var(--bg-surface);
+      display: flex; flex-direction: column;
+      overflow: hidden;
+    }
+
+    .ap-header {
+      height: 34px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center;
+      padding: 0 14px;
+      gap: 0;
+    }
+
+    .ap-tab {
+      font-size: 11px; font-weight: 600;
+      color: var(--text-muted);
+      padding: 0 12px; height: 100%;
+      display: flex; align-items: center;
+      cursor: pointer; border-bottom: 2px solid transparent;
+      transition: color 0.12s;
+    }
+    .ap-tab.active {
+      color: var(--blue);
+      border-bottom-color: var(--blue);
+    }
+    .ap-tab:hover:not(.active) { color: var(--text-secondary); }
+
+    .ap-body {
+      flex: 1; overflow-y: auto;
+      padding: 12px 10px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ap-body::-webkit-scrollbar { width: 3px; }
+    .ap-body::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+    /* activity event card */
+    .event-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 11px;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .event-card.running {
+      border-color: var(--agent-border);
+      background: var(--pulse);
+    }
+
+    .ec-head {
+      display: flex; align-items: center; gap: 7px;
+      font-size: 11px; font-weight: 600;
+    }
+    .ec-icon {
+      width: 18px; height: 18px; border-radius: 4px;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 10px; flex-shrink: 0;
+    }
+    .ec-icon.read  { background: rgba(42,92,255,0.15); color: var(--blue); }
+    .ec-icon.write { background: rgba(29,233,160,0.12); color: var(--green); }
+    .ec-icon.exec  { background: rgba(245,166,35,0.12); color: var(--amber); }
+    .ec-icon.think { background: rgba(48,213,245,0.1);  color: var(--cyan); }
+
+    .ec-name { color: var(--text-primary); }
+    .ec-time { margin-left: auto; font-size: 10px; color: var(--text-muted); font-weight: 400; }
+
+    .ec-detail {
+      font-size: 11px; color: var(--text-secondary);
+      font-family: 'Consolas','Fira Code',monospace;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+
+    .ec-status {
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
+      display: flex; align-items: center; gap: 5px;
+    }
+    .ec-status.ok   { color: var(--green); }
+    .ec-status.run  { color: var(--blue); }
+    .ec-status.warn { color: var(--amber); }
+
+    .ec-prog-bar {
+      height: 2px; background: var(--border); border-radius: 2px; overflow: hidden;
+    }
+    .ec-prog-fill {
+      height: 100%; background: var(--blue);
+      border-radius: 2px;
+      animation: prog 2s ease-in-out infinite;
+    }
+    @keyframes prog {
+      0%   { width: 10%; margin-left: 0; }
+      50%  { width: 60%; margin-left: 20%; }
+      100% { width: 10%; margin-left: 80%; }
+    }
+
+    /* agent context box */
+    .ap-section-label {
+      font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: 1.1px;
+      color: var(--text-muted);
+      padding: 4px 2px;
+    }
+
+    .context-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 9px 11px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .ctx-row {
+      display: flex; align-items: center;
+      font-size: 11px; gap: 6px;
+    }
+    .ctx-label { color: var(--text-muted); width: 56px; flex-shrink: 0; }
+    .ctx-val   { color: var(--text-primary); font-weight: 500; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ctx-val.good { color: var(--green); }
+    .ctx-val.warn { color: var(--amber); }
+
+    .ctx-token-bar {
+      height: 3px; background: var(--border); border-radius: 2px; overflow: hidden; margin-top: 2px;
+    }
+    .ctx-token-fill {
+      height: 100%; width: 42%; background: var(--blue); border-radius: 2px;
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ── TITLEBAR ── -->
+  <div class="titlebar">
+    <div class="tb-logo">
+      <div class="tb-logomark">A</div>
+      <div class="tb-name"><span>Agent</span>Desk</div>
+    </div>
+
+    <div class="tb-divider"></div>
+
+    <div class="tb-session">
+      Session <strong>#42</strong> &nbsp;·&nbsp; Refactor auth module
+    </div>
+
+    <div class="tb-spacer"></div>
+
+    <div class="tb-status">
+      <div class="live-dot"></div>
+      MCP Connected
+    </div>
+    <div class="tb-model-chip">claude-sonnet-4-6</div>
+    <button class="tb-icon-btn" title="Settings">⚙</button>
+    <button class="tb-icon-btn" title="Export">⬇</button>
+  </div>
+
+  <!-- ── WORKSPACE ── -->
+  <div class="workspace">
+
+    <!-- HISTORY RAIL -->
+    <aside class="history-rail">
+      <div class="rail-header">
+        <div class="rail-title">Sessions</div>
+        <button class="rail-add-btn">+</button>
+      </div>
+
+      <div class="rail-search">
+        <input type="text" placeholder="Search…" />
+      </div>
+
+      <div class="rail-list">
+        <div class="rail-group-label">Today</div>
+
+        <div class="rail-item active">
+          <div class="rail-item-dot g"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Refactor auth module</div>
+            <div class="rail-item-time">Active · 2m ago</div>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Fix PostgreSQL migration</div>
+            <div class="rail-item-time">Done · 1h ago</div>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Generate API endpoint docs</div>
+            <div class="rail-item-time">Done · 3h ago</div>
+          </div>
+        </div>
+
+        <div class="rail-group-label">Yesterday</div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot a"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Debug websocket crash</div>
+            <div class="rail-item-time">Paused</div>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Scaffold Next.js project</div>
+            <div class="rail-item-time">Done</div>
+          </div>
+        </div>
+
+        <div class="rail-group-label">Older</div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Analyse Redis cache misses</div>
+            <div class="rail-item-time">May 23</div>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Write billing unit tests</div>
+            <div class="rail-item-time">May 22</div>
+          </div>
+        </div>
+
+        <div class="rail-item">
+          <div class="rail-item-dot m"></div>
+          <div class="rail-item-body">
+            <div class="rail-item-name">Deploy pipeline review</div>
+            <div class="rail-item-time">May 20</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- CENTRE (chat + input) -->
+    <div class="centre">
+
+      <div class="context-bar">
+        <span class="crumb">auth</span>
+        <span class="sep">/</span>
+        <span class="crumb active">middleware.py</span>
+        <span class="sep">·</span>
+        <span>authenticate()</span>
+      </div>
+
+      <div class="chat-scroll">
+
+        <!-- user -->
+        <div class="msg user">
+          <div class="msg-av av-user">U</div>
+          <div class="msg-col">
+            <div class="msg-sender">You</div>
+            <div class="msg-bubble">
+              Can you refactor <code>authenticate()</code> in <code>auth/middleware.py</code> to use the new JWT library? Keep backward compat with existing tokens.
+            </div>
+          </div>
+        </div>
+
+        <!-- agent -->
+        <div class="msg agent">
+          <div class="msg-av av-agent">A</div>
+          <div class="msg-col">
+            <div class="msg-sender">Agent</div>
+            <div class="msg-bubble">
+              On it. Let me read the current implementation first to map the old API surface before I change anything.
+            </div>
+          </div>
+        </div>
+
+        <!-- tool call -->
+        <div class="msg agent">
+          <div class="msg-av av-agent">A</div>
+          <div class="msg-col">
+            <div class="tool-call">
+              <div class="tc-head">
+                <div class="tc-spin"></div>
+                Tool · read_file
+              </div>
+              <div class="tc-body">path: "auth/middleware.py"</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- agent follow-up -->
+        <div class="msg agent">
+          <div class="msg-av av-agent">A</div>
+          <div class="msg-col">
+            <div class="msg-sender">Agent</div>
+            <div class="msg-bubble">
+              The current code uses <code>PyJWT 1.x</code> decode API. The new library raises <code>ExpiredSignatureError</code> differently and requires explicit <code>algorithms</code>. Refactoring now — keeping your legacy fallback path untouched.
+            </div>
+          </div>
+        </div>
+
+        <!-- agent typing -->
+        <div class="msg agent">
+          <div class="msg-av av-agent">A</div>
+          <div class="msg-col">
+            <div class="msg-sender">Agent</div>
+            <div class="typing-row">
+              <div class="tdot"></div>
+              <div class="tdot"></div>
+              <div class="tdot"></div>
+            </div>
+          </div>
+        </div>
+
+      </div><!-- /chat-scroll -->
+
+      <!-- INPUT -->
+      <div class="input-zone">
+        <div class="input-shell">
+          <div class="input-chips">
+            <div class="chip chip-file">@ File</div>
+            <div class="chip chip-tools">⚙ Tools</div>
+            <div class="chip chip-mode">Mode: Auto</div>
+          </div>
+          <textarea class="input-ta" placeholder="Tell the agent what to read, write, run, or reason about…"></textarea>
+          <div class="input-bar-bottom">
+            <span class="char-count">0 / 8192</span>
+            <div class="spacer"></div>
+            <button class="action-btn btn-stop">■ Stop</button>
+            <button class="action-btn btn-send">Send ↑</button>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- /centre -->
+
+    <!-- ACTIVITY PANEL -->
+    <aside class="activity-panel">
+      <div class="ap-header">
+        <div class="ap-tab active">Activity</div>
+        <div class="ap-tab">Context</div>
+        <div class="ap-tab">Tools</div>
+      </div>
+
+      <div class="ap-body">
+
+        <div class="ap-section-label">Running</div>
+
+        <!-- running event -->
+        <div class="event-card running">
+          <div class="ec-head">
+            <div class="ec-icon write">✎</div>
+            <span class="ec-name">write_file</span>
+            <span class="ec-time">now</span>
+          </div>
+          <div class="ec-detail">auth/middleware.py</div>
+          <div class="ec-prog-bar"><div class="ec-prog-fill"></div></div>
+          <div class="ec-status run">
+            <div class="tc-spin"></div> Running
+          </div>
+        </div>
+
+        <div class="ap-section-label" style="margin-top:4px;">Completed</div>
+
+        <div class="event-card">
+          <div class="ec-head">
+            <div class="ec-icon read">◉</div>
+            <span class="ec-name">read_file</span>
+            <span class="ec-time">12s ago</span>
+          </div>
+          <div class="ec-detail">auth/middleware.py</div>
+          <div class="ec-status ok">✓ Done · 2.4 KB</div>
+        </div>
+
+        <div class="event-card">
+          <div class="ec-head">
+            <div class="ec-icon think">◈</div>
+            <span class="ec-name">reasoning</span>
+            <span class="ec-time">18s ago</span>
+          </div>
+          <div class="ec-detail">Plan refactor approach</div>
+          <div class="ec-status ok">✓ Done · 0.8s</div>
+        </div>
+
+        <div class="event-card">
+          <div class="ec-head">
+            <div class="ec-icon exec">▶</div>
+            <span class="ec-name">list_directory</span>
+            <span class="ec-time">22s ago</span>
+          </div>
+          <div class="ec-detail">auth/</div>
+          <div class="ec-status ok">✓ 6 files</div>
+        </div>
+
+        <div class="ap-section-label" style="margin-top:4px;">Session Context</div>
+
+        <div class="context-card">
+          <div class="ctx-row">
+            <span class="ctx-label">Tokens</span>
+            <span class="ctx-val">8 421 / 20 000</span>
+          </div>
+          <div class="ctx-token-bar"><div class="ctx-token-fill"></div></div>
+          <div class="ctx-row">
+            <span class="ctx-label">MCP</span>
+            <span class="ctx-val good">Connected</span>
+          </div>
+          <div class="ctx-row">
+            <span class="ctx-label">Tools</span>
+            <span class="ctx-val">12 active</span>
+          </div>
+          <div class="ctx-row">
+            <span class="ctx-label">Files</span>
+            <span class="ctx-val">3 in context</span>
+          </div>
+          <div class="ctx-row">
+            <span class="ctx-label">Cost</span>
+            <span class="ctx-val warn">$0.042</span>
+          </div>
+        </div>
+
+      </div>
+    </aside>
+
+  </div><!-- /workspace -->
+</div><!-- /app -->
+</body>
+</html>

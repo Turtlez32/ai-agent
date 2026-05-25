@@ -1,0 +1,284 @@
+import json
+import os
+import urllib.request
+from typing import Any
+
+from homelab_mcp_server import (
+    get_homelab_config_path,
+    get_homelab_note,
+    list_homelab_checks,
+    ping_homelab,
+    run_homelab_check,
+)
+
+
+DEFAULT_BASE_URL = os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://ai.turtleware.au:11434/v1")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
+DEFAULT_MAX_ITERATIONS = 8
+
+
+TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "ping_homelab",
+            "description": "Check whether the homelab tool service is reachable.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_homelab_checks",
+            "description": "List the available allowlisted homelab checks.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_homelab_check",
+            "description": "Run one homelab check by name and return the structured result.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The configured homelab check name, such as server_ups or k3s_nodes.",
+                    }
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_homelab_note",
+            "description": "Read a configured homelab note by name.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "The note name, such as overview or maintenance_window.",
+                    }
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_homelab_config_path",
+            "description": "Return the active homelab config path.",
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        },
+    },
+]
+
+
+TOOL_FUNCTIONS = {
+    "ping_homelab": ping_homelab,
+    "list_homelab_checks": list_homelab_checks,
+    "run_homelab_check": run_homelab_check,
+    "get_homelab_note": get_homelab_note,
+    "get_homelab_config_path": get_homelab_config_path,
+}
+
+
+def normalize_base_url(base_url: str) -> str:
+    normalized = base_url.rstrip("/")
+    if not normalized.endswith("/v1"):
+        normalized = f"{normalized}/v1"
+    return normalized
+
+
+def system_prompt() -> str:
+    return (
+        "You are a concise homelab assistant. "
+        "Use homelab tools whenever they help answer accurately. "
+        "Do not expose your reasoning. "
+        "After tool results arrive, answer in 1-3 short sentences. "
+        "Prefer the 'summary' field from tool results when it is present."
+    )
+
+
+def api_chat_completion(base_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+    request = urllib.request.Request(
+        f"{normalize_base_url(base_url)}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def parse_tool_arguments(raw_arguments: Any) -> dict[str, Any]:
+    if raw_arguments is None:
+        return {}
+    if isinstance(raw_arguments, dict):
+        return raw_arguments
+    if isinstance(raw_arguments, str):
+        raw_arguments = raw_arguments.strip()
+        if not raw_arguments:
+            return {}
+        return json.loads(raw_arguments)
+    raise ValueError(f"Unsupported argument payload: {type(raw_arguments).__name__}")
+
+
+def execute_tool_call(tool_call: dict[str, Any]) -> tuple[str, str]:
+    function = tool_call.get("function", {})
+    name = function.get("name", "")
+    if name not in TOOL_FUNCTIONS:
+        result = {
+            "ok": False,
+            "summary": f"Unknown tool '{name}'.",
+            "data": None,
+            "error": {"type": "unknown_tool", "message": f"Unknown tool '{name}'."},
+        }
+        return name, json.dumps(result)
+
+    try:
+        arguments = parse_tool_arguments(function.get("arguments"))
+        output = TOOL_FUNCTIONS[name](**arguments)
+        return name, json.dumps(output)
+    except json.JSONDecodeError as exc:
+        result = {
+            "ok": False,
+            "summary": f"Invalid JSON arguments for '{name}'.",
+            "data": None,
+            "error": {"type": "bad_arguments", "message": str(exc)},
+        }
+        return name, json.dumps(result)
+    except Exception as exc:
+        result = {
+            "ok": False,
+            "summary": f"Tool '{name}' failed.",
+            "data": None,
+            "error": {"type": type(exc).__name__, "message": str(exc)},
+        }
+        return name, json.dumps(result)
+
+
+def list_tools() -> list[dict[str, Any]]:
+    return TOOL_SCHEMAS
+
+
+def run_agent(
+    user_message: str,
+    model: str = DEFAULT_MODEL,
+    base_url: str = DEFAULT_BASE_URL,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    think: bool = False,
+    on_tool_call: Any = None,
+) -> str:
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system_prompt()},
+        {"role": "user", "content": user_message},
+    ]
+
+    for _ in range(max_iterations):
+        payload = {
+            "model": model,
+            "messages": messages,
+            "tools": TOOL_SCHEMAS,
+            "tool_choice": "auto",
+            "stream": False,
+            "think": think,
+        }
+
+        response = api_chat_completion(base_url, payload)
+        choice = (response.get("choices") or [{}])[0]
+        message = choice.get("message", {})
+        tool_calls = message.get("tool_calls") or []
+
+        if tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": message.get("content", ""),
+                    "tool_calls": tool_calls,
+                }
+            )
+
+            for tool_call in tool_calls:
+                tool_name, tool_result = execute_tool_call(tool_call)
+                if on_tool_call:
+                    on_tool_call(tool_name, tool_result)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.get("id", ""),
+                        "name": tool_name,
+                        "content": tool_result,
+                    }
+                )
+            continue
+
+        content = (message.get("content") or "").strip()
+        if content:
+            return content
+
+        reasoning = (message.get("reasoning") or "").strip()
+        if reasoning:
+            return reasoning
+
+        return "[No output returned by the model]"
+
+    return f"Stopped after {max_iterations} tool iterations without a final answer."
+
+
+def run_agent_with_trace(
+    user_message: str,
+    model: str = DEFAULT_MODEL,
+    base_url: str = DEFAULT_BASE_URL,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    think: bool = False,
+) -> dict[str, Any]:
+    tool_events: list[dict[str, Any]] = []
+
+    def capture_tool_call(tool_name: str, tool_result: str) -> None:
+        parsed_result: Any
+        try:
+            parsed_result = json.loads(tool_result)
+        except json.JSONDecodeError:
+            parsed_result = tool_result
+        event = {"tool_name": tool_name, "result": parsed_result}
+        if isinstance(parsed_result, dict):
+            if "summary" in parsed_result:
+                event["summary"] = parsed_result.get("summary")
+            if "ok" in parsed_result:
+                event["ok"] = parsed_result.get("ok")
+        tool_events.append(event)
+
+    answer = run_agent(
+        user_message=user_message,
+        model=model,
+        base_url=base_url,
+        max_iterations=max_iterations,
+        think=think,
+        on_tool_call=capture_tool_call,
+    )
+
+    return {
+        "ok": True,
+        "prompt": user_message,
+        "model": model,
+        "base_url": normalize_base_url(base_url),
+        "answer": answer,
+        "tool_events": tool_events,
+    }
