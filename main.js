@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, Notification, ipcMain } = require('electron')
+const fs = require('node:fs/promises')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 
@@ -12,6 +13,50 @@ let mainWindow    = null
 let apiProcess    = null
 let pollTimer     = null
 let backendOnline = false
+let storageFile   = null
+
+const DEFAULT_PERSISTED_STATE = {
+  sessions: [],
+  currentId: null,
+}
+
+function getStorageFilePath () {
+  return path.join(app.getPath('userData'), 'agentdesk-sessions.json')
+}
+
+async function loadPersistedState () {
+  try {
+    const raw = await fs.readFile(storageFile, 'utf8')
+    const parsed = JSON.parse(raw)
+    return {
+      sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+      currentId: typeof parsed.currentId === 'string' ? parsed.currentId : null,
+    }
+  } catch (err) {
+    if (err.code === 'ENOENT') return { ...DEFAULT_PERSISTED_STATE }
+    if (err instanceof SyntaxError) {
+      const corruptFile = `${storageFile}.corrupt-${Date.now()}`
+      await fs.rename(storageFile, corruptFile).catch(() => {})
+      return { ...DEFAULT_PERSISTED_STATE }
+    }
+    throw err
+  }
+}
+
+async function savePersistedState (state) {
+  const nextState = {
+    sessions: Array.isArray(state?.sessions) ? state.sessions : [],
+    currentId: typeof state?.currentId === 'string' ? state.currentId : null,
+  }
+
+  await fs.mkdir(path.dirname(storageFile), { recursive: true })
+
+  const tmpFile = `${storageFile}.tmp`
+  await fs.writeFile(tmpFile, JSON.stringify(nextState, null, 2), 'utf8')
+  await fs.rename(tmpFile, storageFile)
+
+  return nextState
+}
 
 // ── Window ────────────────────────────────────────────────────────────────────
 
@@ -31,6 +76,16 @@ function createWindow () {
 
   mainWindow.loadFile('index.html')
   mainWindow.on('closed', () => { mainWindow = null })
+}
+
+function showSystemNotification ({ title, body }) {
+  if (!Notification.isSupported()) return
+
+  new Notification({
+    title: title || 'AgentDesk',
+    body: body || 'A background task finished.',
+    silent: false,
+  }).show()
 }
 
 // ── Python API spawn ──────────────────────────────────────────────────────────
@@ -79,6 +134,12 @@ async function pollHealth () {
 // ── App lifecycle ─────────────────────────────────────────────────────────────
 
 app.whenReady().then(() => {
+  storageFile = getStorageFilePath()
+
+  ipcMain.handle('storage:load-sessions', async () => loadPersistedState())
+  ipcMain.handle('storage:save-sessions', async (_, state) => savePersistedState(state))
+  ipcMain.handle('system:notify', async (_, payload) => showSystemNotification(payload || {}))
+
   createWindow()
   spawnApi()
 

@@ -3,4 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('electronAPI', {
   onBackendStatus: (cb) => ipcRenderer.on('backend-status', (_, v) => cb(v)),
   onBackendLog:    (cb) => ipcRenderer.on('backend-log',    (_, v) => cb(v)),
+  loadSessions:    () => ipcRenderer.invoke('storage:load-sessions'),
+  saveSessions:    (state) => ipcRenderer.invoke('storage:save-sessions', state),
+  notify:          (payload) => ipcRenderer.invoke('system:notify', payload),
 })

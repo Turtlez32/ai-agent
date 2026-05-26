@@ -95,6 +95,10 @@ Example response:
 
 The frontend should call the API with `fetch`.
 
+Session history is now persisted by the Electron main process to a JSON file in the app's `userData` directory, using the filename `agentdesk-sessions.json`. Existing renderer `localStorage` sessions are migrated on first launch after the change.
+
+Long-running chat jobs also trigger a native OS notification on completion through Electron IPC. Notifications fire after 15 seconds for completed or failed runs, and are skipped if the app window still has focus.
+
 Example renderer-side request:
 
 ```ts
