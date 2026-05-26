@@ -2,6 +2,10 @@
 
 const API_BASE = 'http://127.0.0.1:8765'
 
+/* ── Markdown ─────────────────────────────────────────────────────────────── */
+
+marked.use({ breaks: true, gfm: true })
+
 const DEFAULT_CONFIG = {
   model:         'gemma4:e4b',
   baseUrl:       'http://ai.turtleware.au:11434',
@@ -9,13 +13,22 @@ const DEFAULT_CONFIG = {
   think:         false,
 }
 
+const LONG_RUNNING_NOTIFICATION_MS = 15_000
+
 /* ── State ────────────────────────────────────────────────────────────────── */
 
-let sessions        = JSON.parse(localStorage.getItem('agentdesk-sessions') || '[]')
-let currentId       = localStorage.getItem('agentdesk-current') || null
+let sessions        = []
+let currentId       = null
 let config          = JSON.parse(localStorage.getItem('agentdesk-config')   || JSON.stringify(DEFAULT_CONFIG))
 let abortController = null
 let isLoading       = false
+
+function readLegacySessionState () {
+  return {
+    sessions: JSON.parse(localStorage.getItem('agentdesk-sessions') || '[]'),
+    currentId: localStorage.getItem('agentdesk-current') || null,
+  }
+}
 
 /* ── DOM refs ─────────────────────────────────────────────────────────────── */
 
@@ -48,18 +61,35 @@ function createSession () {
   return s
 }
 
-function persistSessions () {
+async function persistSessions () {
+  const nextState = {
+    sessions,
+    currentId,
+  }
+
+  await window.electronAPI.saveSessions(nextState)
+
+  // Keep legacy storage aligned so existing installs can still downgrade safely.
   localStorage.setItem('agentdesk-sessions', JSON.stringify(sessions))
-  localStorage.setItem('agentdesk-current',  currentId)
+  if (currentId) localStorage.setItem('agentdesk-current', currentId)
+  else localStorage.removeItem('agentdesk-current')
+}
+
+async function persistSessionsSafely () {
+  try {
+    await persistSessions()
+  } catch (err) {
+    console.error('Failed to persist sessions', err)
+  }
 }
 
 function persistConfig () {
   localStorage.setItem('agentdesk-config', JSON.stringify(config))
 }
 
-function switchSession (id) {
+async function switchSession (id) {
   currentId = id
-  persistSessions()
+  await persistSessionsSafely()
   renderSessions()
   renderChat()
 }
@@ -78,7 +108,7 @@ function renderSessions () {
         <span class="status-dot ${dot}"></span>
         ${relativeDate(s.createdAt)}
       </div>`
-    el.addEventListener('click', () => switchSession(s.id))
+    el.addEventListener('click', () => { void switchSession(s.id) })
     sessionsList.appendChild(el)
   })
 }
@@ -123,7 +153,7 @@ function addBubble (role, content, toolEvents = []) {
     wrap.innerHTML = `
       <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
       ${toolHtml}
-      <div class="msg-bubble">${esc(content)}</div>`
+      <div class="msg-bubble">${marked.parse(content)}</div>`
   }
 
   chatArea.appendChild(wrap)
@@ -160,6 +190,7 @@ function removeTyping () {
 async function handleSend () {
   const prompt = userInput.value.trim()
   if (!prompt || isLoading) return
+  const startedAt = Date.now()
 
   // Ensure active session
   if (!currentId || !getSession(currentId)) {
@@ -179,7 +210,7 @@ async function handleSend () {
 
   // Persist user message
   session.messages.push({ role: 'user', content: prompt, toolEvents: [], ts: new Date().toISOString() })
-  persistSessions()
+  await persistSessionsSafely()
   addBubble('user', prompt)
   userInput.value = ''
   resizeTextarea()
@@ -208,6 +239,12 @@ async function handleSend () {
     if (!res.ok) {
       const text = await res.text()
       pushAgentMsg(session, `API error ${res.status}: ${text}`, [])
+      await notifyIfLongRunning({
+        prompt,
+        content: `API error ${res.status}: ${text}`,
+        startedAt,
+        ok: false,
+      })
       return
     }
 
@@ -216,11 +253,23 @@ async function handleSend () {
     const toolEvents = data.tool_events || []
 
     pushAgentMsg(session, answer, toolEvents)
+    await notifyIfLongRunning({
+      prompt,
+      content: answer,
+      startedAt,
+      ok: true,
+    })
 
   } catch (err) {
     removeTyping()
     if (err.name === 'AbortError') return
     pushAgentMsg(session, `Connection error: ${err.message}`, [])
+    await notifyIfLongRunning({
+      prompt,
+      content: `Connection error: ${err.message}`,
+      startedAt,
+      ok: false,
+    })
   } finally {
     setLoading(false)
     abortController = null
@@ -229,7 +278,7 @@ async function handleSend () {
 
 function pushAgentMsg (session, content, toolEvents) {
   session.messages.push({ role: 'agent', content, toolEvents, ts: new Date().toISOString() })
-  persistSessions()
+  void persistSessionsSafely()
   addBubble('agent', content, toolEvents)
 }
 
@@ -238,6 +287,25 @@ function setLoading (val) {
   userInput.disabled = val
   sendBtn.style.display = val ? 'none' : 'flex'
   stopBtn.style.display = val ? 'flex' : 'none'
+}
+
+async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
+  if (Date.now() - startedAt < LONG_RUNNING_NOTIFICATION_MS) return
+  if (document.hasFocus()) return
+
+  const title = ok ? 'Agent task finished' : 'Agent task needs attention'
+  const trimmedPrompt = prompt.length > 60 ? `${prompt.slice(0, 57)}...` : prompt
+  const summary = String(content || '').replace(/\s+/g, ' ').trim().slice(0, 140)
+  const body = [
+    trimmedPrompt ? `Prompt: ${trimmedPrompt}` : null,
+    summary ? `${ok ? 'Result' : 'Details'}: ${summary}` : null,
+  ].filter(Boolean).join('\n')
+
+  try {
+    await window.electronAPI.notify({ title, body })
+  } catch (err) {
+    console.error('Failed to show system notification', err)
+  }
 }
 
 /* ── Event listeners ──────────────────────────────────────────────────────── */
@@ -260,7 +328,7 @@ userInput.addEventListener('input', resizeTextarea)
 newSessionBtn.addEventListener('click', () => {
   const s = createSession()
   currentId = s.id
-  persistSessions()
+  void persistSessionsSafely()
   renderSessions()
   renderChat()
   userInput.focus()
@@ -343,7 +411,18 @@ function resizeTextarea () {
 
 /* ── Init ─────────────────────────────────────────────────────────────────── */
 
-;(function init () {
+async function init () {
+  const diskState = await window.electronAPI.loadSessions()
+  const legacyState = readLegacySessionState()
+
+  sessions = Array.isArray(diskState?.sessions) ? diskState.sessions : []
+  currentId = typeof diskState?.currentId === 'string' ? diskState.currentId : null
+
+  if (sessions.length === 0 && legacyState.sessions.length > 0) {
+    sessions = legacyState.sessions
+    currentId = legacyState.currentId
+  }
+
   // Seed settings inputs from stored config
   modelInput.value    = config.model
   baseUrlInput.value  = config.baseUrl
@@ -359,8 +438,33 @@ function resizeTextarea () {
     currentId = sessions[0].id
   }
 
-  persistSessions()
+  await persistSessions()
   renderSessions()
   renderChat()
   setLoading(false)
-}())
+}
+
+init().catch(err => {
+  console.error('Failed to initialize session storage', err)
+
+  const legacyState = readLegacySessionState()
+  sessions = legacyState.sessions
+  currentId = legacyState.currentId
+
+  if (sessions.length === 0) {
+    const s = createSession()
+    currentId = s.id
+  } else if (!currentId || !getSession(currentId)) {
+    currentId = sessions[0].id
+  }
+
+  modelInput.value    = config.model
+  baseUrlInput.value  = config.baseUrl
+  maxIterInput.value  = config.maxIterations
+  thinkInput.checked  = config.think
+  modelBadgeEl.textContent = config.model
+
+  renderSessions()
+  renderChat()
+  setLoading(false)
+})
