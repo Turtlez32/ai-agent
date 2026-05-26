@@ -43,8 +43,10 @@ Request body:
 ```json
 {
   "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
+  "provider": "local",
   "model": "gemma4:e4b",
   "base_url": "http://ai.turtleware.au:11434",
+  "api_key": "",
   "max_iterations": 8,
   "think": false
 }
@@ -53,8 +55,10 @@ Request body:
 Notes:
 
 - `prompt` is required
+- `provider` is optional and defaults to `local`
 - `model` is optional and defaults to `gemma4:e4b`
 - `base_url` is optional and can be either `http://host:11434` or `http://host:11434/v1`
+- `api_key` is optional for local providers and can be used for OpenAI-hosted models
 - `think` is optional and defaults to `false`
 
 Example response:
@@ -63,6 +67,7 @@ Example response:
 {
   "ok": true,
   "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
+  "provider": "local",
   "model": "gemma4:e4b",
   "base_url": "http://ai.turtleware.au:11434/v1",
   "answer": "All 6 nodes are reported as Ready, indicating good cluster health. The cluster currently consists of 3 control-plane nodes and 3 worker nodes, running Kubernetes version v1.30.2+k3s2.",
@@ -105,8 +110,10 @@ const response = await fetch("http://127.0.0.1:8765/chat", {
   },
   body: JSON.stringify({
     prompt: 'Run the homelab check "server_ups" and summarize it.',
+    provider: "local",
     model: "gemma4:e4b",
     base_url: "http://ai.turtleware.au:11434",
+    api_key: "",
     think: false,
   }),
 });

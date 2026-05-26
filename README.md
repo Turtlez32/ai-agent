@@ -193,4 +193,19 @@ Endpoints:
 - `POST /chat`
 
 See [ELECTRON_API.md](/Users/twadmin/repo/apps/AI-Agent/ELECTRON_API.md) for integration details and request/response examples.
-\
+
+## Per-chat model selection
+
+The Electron app now keeps provider, model, base URL, and API key settings per chat session. That means you can keep one chat pointed at your local Ollama-compatible endpoint and switch another chat to OpenAI for a Codex-oriented model.
+
+Suggested OpenAI session settings:
+
+- Provider: `OpenAI / Codex API`
+- Base URL: `https://api.openai.com/v1`
+- Model: `gpt-5.2-codex`
+
+Important:
+
+- a ChatGPT or Codex subscription is not the same as an OpenAI API key
+- to use OpenAI-hosted models in this app, you still need an API key from the OpenAI platform
+- this first pass stores the API key in browser local storage, not the macOS keychain

@@ -140,12 +140,15 @@
     .setting-row label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.9px; color: var(--text-muted); }
 
     .setting-row input[type="text"],
+    .setting-row input[type="password"],
+    .setting-row select,
     .setting-row input[type="number"] {
       background: var(--bg-hover); border: 1px solid var(--border);
       border-radius: 5px; padding: 5px 8px;
       font-size: 12px; color: var(--text-primary); outline: none; width: 100%;
     }
     .setting-row input:focus { border-color: var(--border-focus); }
+    .setting-help { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
 
     .setting-row-inline { display: flex; align-items: center; justify-content: space-between; }
     .setting-row-inline label { font-size: 11px; color: var(--text-sec); font-weight: 500; text-transform: none; letter-spacing: 0; }
@@ -345,7 +348,7 @@
           <span class="agent-status-value warn" id="agent-status-value">◌ Connecting…</span>
         </div>
         <div class="agent-status-row">
-          <span class="agent-status-label">Model</span>
+          <span class="agent-status-label">Chat Model</span>
           <span class="agent-status-value" id="model-display">gemma4:e4b</span>
         </div>
         <div class="agent-status-row">
@@ -360,12 +363,26 @@
       <!-- Settings panel (collapsed by default) -->
       <div class="settings-panel" id="settings-panel">
         <div class="setting-row">
+          <label>Provider</label>
+          <select id="cfg-provider">
+            <option value="local">Local OpenAI-compatible</option>
+            <option value="openai">OpenAI / Codex API</option>
+          </select>
+        </div>
+        <div class="setting-row">
           <label>Model</label>
           <input type="text" id="cfg-model" placeholder="gemma4:e4b" />
         </div>
         <div class="setting-row">
           <label>Base URL</label>
           <input type="text" id="cfg-baseurl" placeholder="http://host:11434" />
+        </div>
+        <div class="setting-row">
+          <label>API Key</label>
+          <input type="password" id="cfg-api-key" placeholder="Optional for local, required for OpenAI" />
+          <div class="setting-help" id="cfg-api-key-help">
+            First pass only: this is stored in local browser storage for the app, not the macOS keychain.
+          </div>
         </div>
         <div class="setting-row">
           <label>Max Iterations</label>

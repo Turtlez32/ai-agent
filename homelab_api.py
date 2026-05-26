@@ -82,9 +82,11 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             return
 
         model = str(payload.get("model") or DEFAULT_MODEL)
+        provider = str(payload.get("provider") or "local")
         base_url = str(payload.get("base_url") or DEFAULT_BASE_URL)
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
         think = bool(payload.get("think", False))
+        api_key = str(payload.get("api_key") or "").strip() or None
 
         try:
             result = run_agent_with_trace(
@@ -93,6 +95,8 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 base_url=base_url,
                 max_iterations=max_iterations,
                 think=think,
+                provider=provider,
+                api_key=api_key,
             )
         except Exception as exc:
             self._write_json(

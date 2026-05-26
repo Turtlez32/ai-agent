@@ -15,6 +15,7 @@ from homelab_mcp_server import (
 DEFAULT_BASE_URL = os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://ai.turtleware.au:11434/v1")
 DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
 DEFAULT_MAX_ITERATIONS = 8
+DEFAULT_PROVIDER = os.environ.get("AGENT_PROVIDER", "local")
 
 
 TOOL_SCHEMAS = [
@@ -117,11 +118,19 @@ def system_prompt() -> str:
     )
 
 
-def api_chat_completion(base_url: str, payload: dict[str, Any]) -> dict[str, Any]:
+def api_chat_completion(
+    base_url: str,
+    payload: dict[str, Any],
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
     request = urllib.request.Request(
         f"{normalize_base_url(base_url)}/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers=headers,
     )
     with urllib.request.urlopen(request) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -188,6 +197,8 @@ def run_agent(
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
+    provider: str = DEFAULT_PROVIDER,
+    api_key: str | None = None,
     on_tool_call: Any = None,
 ) -> str:
     messages: list[dict[str, Any]] = [
@@ -202,10 +213,11 @@ def run_agent(
             "tools": TOOL_SCHEMAS,
             "tool_choice": "auto",
             "stream": False,
-            "think": think,
         }
+        if provider == "local":
+            payload["think"] = think
 
-        response = api_chat_completion(base_url, payload)
+        response = api_chat_completion(base_url, payload, api_key=api_key)
         choice = (response.get("choices") or [{}])[0]
         message = choice.get("message", {})
         tool_calls = message.get("tool_calls") or []
@@ -252,6 +264,8 @@ def run_agent_with_trace(
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
+    provider: str = DEFAULT_PROVIDER,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     tool_events: list[dict[str, Any]] = []
 
@@ -279,12 +293,15 @@ def run_agent_with_trace(
         base_url=base_url,
         max_iterations=max_iterations,
         think=think,
+        provider=provider,
+        api_key=api_key,
         on_tool_call=capture_tool_call,
     )
 
     return {
         "ok": True,
         "prompt": user_message,
+        "provider": provider,
         "model": model,
         "base_url": normalize_base_url(base_url),
         "answer": answer,
