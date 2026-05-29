@@ -65,6 +65,10 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             self._handle_test_connection()
             return
 
+        if self.path == "/chat/stream":
+            self._handle_chat_stream()
+            return
+
         if self.path != "/chat":
             self._write_json(404, {"ok": False, "error": {"message": "Not found"}})
             return
@@ -117,6 +121,76 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         result["service"] = SERVER_NAME
         result["normalized_base_url"] = normalize_base_url(base_url)
         self._write_json(200, result)
+
+    def _handle_chat_stream(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._write_sse_error(400, str(exc))
+            return
+
+        prompt = str(payload.get("prompt", "")).strip()
+        if not prompt:
+            self._write_sse_error(400, "Request body must include a non-empty 'prompt' string.")
+            return
+
+        model = str(payload.get("model") or DEFAULT_MODEL)
+        base_url = str(payload.get("base_url") or DEFAULT_BASE_URL)
+        max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
+        think = bool(payload.get("think", False))
+        api_key = str(payload.get("api_key") or "").strip() or None
+
+        self.send_response(200)
+        self._send_sse_headers()
+        self.end_headers()
+        self.close_connection = True
+
+        def send_event(event_name: str, data: dict[str, Any]) -> None:
+            self.wfile.write(f"event: {event_name}\n".encode("utf-8"))
+            self.wfile.write(f"data: {json.dumps(data)}\n\n".encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            send_event(
+                "status",
+                {
+                    "ok": True,
+                    "service": SERVER_NAME,
+                    "status": "started",
+                    "normalized_base_url": normalize_base_url(base_url),
+                },
+            )
+
+            result = run_agent_with_trace(
+                user_message=prompt,
+                model=model,
+                base_url=base_url,
+                max_iterations=max_iterations,
+                think=think,
+                api_key=api_key,
+                on_content_delta=lambda delta: send_event("content.delta", {"delta": delta}),
+                on_progress_event=lambda event: send_event("model.progress", event),
+                on_tool_event=lambda event: send_event("tool.event", event),
+            )
+            result["service"] = SERVER_NAME
+            result["normalized_base_url"] = normalize_base_url(base_url)
+            send_event("done", result)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception as exc:
+            try:
+                send_event(
+                    "error",
+                    {
+                        "ok": False,
+                        "error": {
+                            "type": type(exc).__name__,
+                            "message": str(exc),
+                        },
+                    },
+                )
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
     def _handle_test_connection(self) -> None:
         try:
@@ -181,8 +255,29 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
+    def _send_sse_headers(self) -> None:
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+
     def _write_json(self, status_code: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload, indent=2).encode("utf-8")
+        self.send_response(status_code)
+        self._send_common_headers()
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _write_sse_error(self, status_code: int, message: str) -> None:
+        body = json.dumps(
+            {
+                "ok": False,
+                "error": {"message": message},
+            }
+        ).encode("utf-8")
         self.send_response(status_code)
         self._send_common_headers()
         self.send_header("Content-Length", str(len(body)))

@@ -78,6 +78,19 @@ const testConnectionStatusEl = document.getElementById('test-connection-status')
 const thinkInput      = document.getElementById('cfg-think')
 const maxIterInput    = document.getElementById('cfg-max-iter')
 const welcomeMsg      = document.getElementById('welcome-msg')
+const inputProgressEl = document.getElementById('input-progress')
+const inputProgressLabelEl = document.getElementById('input-progress-label')
+const inputProgressBoxes = Array.from(document.querySelectorAll('.input-progress-box'))
+
+const inputProgressState = {
+  timerId: null,
+  active: false,
+  index: 0,
+  direction: 1,
+  accentFrames: 0,
+  label: 'Waiting for stream…',
+  speedMs: 120,
+}
 
 function normalizeConfig (rawConfig) {
   const nextConfig = {
@@ -115,6 +128,72 @@ function getProviderDefinition (providerId = getActiveProviderId()) {
 
 function getActiveProviderConfig () {
   return config.providerConfigs[getActiveProviderId()] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+}
+
+function renderInputProgress () {
+  inputProgressEl.classList.toggle('active', inputProgressState.active)
+  inputProgressLabelEl.textContent = inputProgressState.label
+
+  inputProgressBoxes.forEach((box, idx) => {
+    const distance = Math.abs(idx - inputProgressState.index)
+    box.classList.toggle('active', inputProgressState.active && idx === inputProgressState.index)
+    box.classList.toggle('trailing', inputProgressState.active && distance === 1)
+    box.classList.toggle('accent', inputProgressState.active && inputProgressState.accentFrames > 0 && idx === inputProgressState.index)
+  })
+}
+
+function scheduleInputProgressTick () {
+  if (inputProgressState.timerId) clearTimeout(inputProgressState.timerId)
+  if (!inputProgressState.active) return
+
+  inputProgressState.timerId = setTimeout(() => {
+    if (!inputProgressState.active) return
+
+    const nextIndex = inputProgressState.index + inputProgressState.direction
+    if (nextIndex > inputProgressBoxes.length - 1 || nextIndex < 0) {
+      inputProgressState.direction *= -1
+    }
+
+    inputProgressState.index += inputProgressState.direction
+    if (inputProgressState.index < 0) inputProgressState.index = 0
+    if (inputProgressState.index > inputProgressBoxes.length - 1) inputProgressState.index = inputProgressBoxes.length - 1
+    if (inputProgressState.accentFrames > 0) inputProgressState.accentFrames -= 1
+
+    renderInputProgress()
+    scheduleInputProgressTick()
+  }, inputProgressState.speedMs)
+}
+
+function startInputProgress (label = 'Opening stream…') {
+  inputProgressState.active = true
+  inputProgressState.index = 0
+  inputProgressState.direction = 1
+  inputProgressState.accentFrames = 2
+  inputProgressState.speedMs = 120
+  inputProgressState.label = label
+  renderInputProgress()
+  scheduleInputProgressTick()
+}
+
+function stopInputProgress (label = 'Ready') {
+  inputProgressState.active = false
+  inputProgressState.label = label
+  inputProgressState.accentFrames = 0
+  if (inputProgressState.timerId) {
+    clearTimeout(inputProgressState.timerId)
+    inputProgressState.timerId = null
+  }
+  renderInputProgress()
+}
+
+function pulseInputProgress ({ label, speedMs, accent = true } = {}) {
+  if (label) inputProgressState.label = label
+  if (speedMs) inputProgressState.speedMs = speedMs
+  if (accent) inputProgressState.accentFrames = 3
+  if (inputProgressState.active) {
+    renderInputProgress()
+    scheduleInputProgressTick()
+  }
 }
 
 /* ── Session helpers ──────────────────────────────────────────────────────── */
@@ -221,13 +300,43 @@ function renderChat () {
     return
   }
 
-  s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || []))
+  s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || []))
   scrollBottom()
 }
 
 /* ── Message bubble ───────────────────────────────────────────────────────── */
 
-function addBubble (role, content, toolEvents = []) {
+function renderModelEventsHtml (modelEvents = []) {
+  return modelEvents.map(event => {
+    const label = event.label || event.tool_name || event.type || 'Progress'
+    const status = event.status ? ` · ${esc(event.status)}` : ''
+
+    return `
+      <div class="tool-block progress">
+        <div class="tool-block-label">Stream · ${esc(label)}${status}</div>
+      </div>`
+  }).join('')
+}
+
+function renderToolEventsHtml (toolEvents = []) {
+  return toolEvents.map(te => `
+    <div class="tool-block">
+      <div class="tool-block-label">
+        <span class="tool-tick ${te.ok ? 'ok' : 'err'}">${te.ok ? '✓' : '✗'}</span>
+        Tool · ${esc(te.display_name || te.tool_name)}
+      </div>
+    </div>`).join('')
+}
+
+function renderAgentBubbleInnerHtml (content, toolEvents = [], modelEvents = []) {
+  return `
+    <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
+    ${renderModelEventsHtml(modelEvents)}
+    ${renderToolEventsHtml(toolEvents)}
+    <div class="msg-bubble">${marked.parse(content || '')}</div>`
+}
+
+function addBubble (role, content, toolEvents = [], modelEvents = []) {
   const wrap = document.createElement('div')
   wrap.className = `msg ${role}`
 
@@ -236,18 +345,7 @@ function addBubble (role, content, toolEvents = []) {
       <div class="msg-header"><div class="avatar user-av">U</div>You</div>
       <div class="msg-bubble">${esc(content)}</div>`
   } else {
-    const toolHtml = toolEvents.map(te => `
-      <div class="tool-block">
-        <div class="tool-block-label">
-          <span class="tool-tick ${te.ok ? 'ok' : 'err'}">${te.ok ? '✓' : '✗'}</span>
-          Tool · ${esc(te.display_name || te.tool_name)}
-        </div>
-      </div>`).join('')
-
-    wrap.innerHTML = `
-      <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
-      ${toolHtml}
-      <div class="msg-bubble">${marked.parse(content)}</div>`
+    wrap.innerHTML = renderAgentBubbleInnerHtml(content, toolEvents, modelEvents)
   }
 
   chatArea.appendChild(wrap)
@@ -270,6 +368,51 @@ function showTyping () {
 
 function removeTyping () {
   document.getElementById('typing-wrap')?.remove()
+}
+
+function createStreamingAgentBubble () {
+  const wrap = addBubble('agent', '', [], [])
+  const state = {
+    content: '',
+    toolEvents: [],
+    modelEvents: [],
+  }
+
+  const render = () => {
+    wrap.innerHTML = renderAgentBubbleInnerHtml(state.content, state.toolEvents, state.modelEvents)
+    scrollBottom()
+  }
+
+  return {
+    appendContent (delta) {
+      state.content += String(delta || '')
+      render()
+    },
+    addToolEvent (event) {
+      state.toolEvents.push(event)
+      render()
+    },
+    addModelEvent (event) {
+      state.modelEvents.push(event)
+      render()
+    },
+    syncFinalState ({ content, toolEvents, modelEvents }) {
+      state.content = String(content || '')
+      state.toolEvents = Array.isArray(toolEvents) ? [...toolEvents] : []
+      state.modelEvents = Array.isArray(modelEvents) ? [...modelEvents] : []
+      render()
+    },
+    getState () {
+      return {
+        content: state.content,
+        toolEvents: [...state.toolEvents],
+        modelEvents: [...state.modelEvents],
+      }
+    },
+    remove () {
+      wrap.remove()
+    },
+  }
 }
 
 /* ── Send / Stop ──────────────────────────────────────────────────────────── */
@@ -309,9 +452,11 @@ async function handleSend () {
   showTyping()
 
   abortController = new AbortController()
+  const streamBubble = createStreamingAgentBubble()
+  let completed = false
 
   try {
-    const res = await fetch(`${API_BASE}/chat`, {
+    const res = await fetch(`${API_BASE}/chat/stream`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -328,6 +473,7 @@ async function handleSend () {
     removeTyping()
 
     if (!res.ok) {
+      streamBubble.remove()
       const text = await res.text()
       pushAgentMsg(session, `API error ${res.status}: ${text}`, [])
       await notifyIfLongRunning({
@@ -339,11 +485,14 @@ async function handleSend () {
       return
     }
 
-    const data       = await res.json()
-    const answer     = data.answer || '(no answer)'
-    const toolEvents = data.tool_events || []
+    const data = await consumeChatStream(res, streamBubble)
+    const answer = data.answer || streamBubble.getState().content || '(no answer)'
+    const toolEvents = data.tool_events || streamBubble.getState().toolEvents || []
+    const modelEvents = data.model_events || streamBubble.getState().modelEvents || []
 
-    pushAgentMsg(session, answer, toolEvents)
+    streamBubble.syncFinalState({ content: answer, toolEvents, modelEvents })
+    finalizeAgentMsg(session, answer, toolEvents, modelEvents)
+    completed = true
     await notifyIfLongRunning({
       prompt,
       content: answer,
@@ -354,7 +503,8 @@ async function handleSend () {
   } catch (err) {
     removeTyping()
     if (err.name === 'AbortError') return
-    pushAgentMsg(session, `Connection error: ${err.message}`, [])
+    streamBubble.remove()
+    pushAgentMsg(session, `Connection error: ${err.message}`, [], [])
     await notifyIfLongRunning({
       prompt,
       content: `Connection error: ${err.message}`,
@@ -362,15 +512,93 @@ async function handleSend () {
       ok: false,
     })
   } finally {
+    if (!completed && abortController?.signal.aborted) {
+      streamBubble.remove()
+    }
     setLoading(false)
     abortController = null
   }
 }
 
-function pushAgentMsg (session, content, toolEvents) {
-  session.messages.push({ role: 'agent', content, toolEvents, ts: new Date().toISOString() })
+async function consumeChatStream (res, streamBubble) {
+  if (!res.body) throw new Error('Streaming response body is unavailable.')
+
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let finalData = null
+
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
+    const parts = buffer.split('\n\n')
+    buffer = parts.pop() || ''
+
+    for (const part of parts) {
+      const event = parseSSEBlock(part)
+      if (!event) continue
+
+      if (event.event === 'content.delta') {
+        pulseInputProgress({ label: 'Streaming answer…', speedMs: 90 })
+        streamBubble.appendContent(event.data?.delta || '')
+      } else if (event.event === 'model.progress') {
+        const progressLabel = [event.data?.label || event.data?.tool_name || 'Provider progress', event.data?.status].filter(Boolean).join(' · ')
+        pulseInputProgress({ label: progressLabel, speedMs: 82 })
+        streamBubble.addModelEvent(event.data || {})
+      } else if (event.event === 'tool.event') {
+        const toolLabel = event.data?.display_name
+          ? `Tool · ${event.data.display_name}`
+          : (event.data?.tool_name ? `Tool · ${event.data.tool_name}` : 'Tool result received')
+        pulseInputProgress({ label: toolLabel, speedMs: 76 })
+        streamBubble.addToolEvent(event.data || {})
+      } else if (event.event === 'done') {
+        pulseInputProgress({ label: 'Finalizing response…', speedMs: 105 })
+        finalData = event.data || {}
+      } else if (event.event === 'error') {
+        pulseInputProgress({ label: 'Stream error', speedMs: 130 })
+        throw new Error(event.data?.error?.message || 'Streaming request failed.')
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    const trailingEvent = parseSSEBlock(buffer)
+    if (trailingEvent?.event === 'done') finalData = trailingEvent.data || {}
+  }
+
+  if (!finalData) throw new Error('Streaming response finished without a final payload.')
+  return finalData
+}
+
+function parseSSEBlock (block) {
+  const lines = String(block || '').split('\n')
+  let eventName = 'message'
+  const dataLines = []
+
+  for (const line of lines) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim() || 'message'
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+  }
+
+  if (dataLines.length === 0) return null
+
+  return {
+    event: eventName,
+    data: JSON.parse(dataLines.join('\n')),
+  }
+}
+
+function finalizeAgentMsg (session, content, toolEvents, modelEvents) {
+  session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
   void persistSessionsSafely()
-  addBubble('agent', content, toolEvents)
+}
+
+function pushAgentMsg (session, content, toolEvents, modelEvents = []) {
+  session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
+  void persistSessionsSafely()
+  addBubble('agent', content, toolEvents, modelEvents)
 }
 
 function setLoading (val) {
@@ -378,6 +606,8 @@ function setLoading (val) {
   userInput.disabled = val
   sendBtn.style.display = val ? 'none' : 'flex'
   stopBtn.style.display = val ? 'flex' : 'none'
+  if (val) startInputProgress('Opening stream…')
+  else stopInputProgress('Ready')
 }
 
 async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
@@ -404,6 +634,7 @@ async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
 sendBtn.addEventListener('click', handleSend)
 
 stopBtn.addEventListener('click', () => {
+  pulseInputProgress({ label: 'Aborting…', speedMs: 140 })
   abortController?.abort()
 })
 
