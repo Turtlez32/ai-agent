@@ -204,3 +204,32 @@ The Mac app includes named OpenAI-compatible backends for:
 
 Hermes uses bearer-token authentication, and its API key is stored through the Electron main process rather than renderer local storage.
 \
+
+## Build the desktop app
+
+You no longer need to launch AgentDesk only from VS Code.
+
+Build a local macOS app bundle with:
+
+```bash
+npm run build:dir
+```
+
+That produces:
+
+```text
+dist/mac-arm64/AgentDesk.app
+```
+
+If you want distributable artifacts such as a DMG and ZIP, run:
+
+```bash
+npm run build
+```
+
+Notes:
+
+- The packaged app includes the Python backend scripts and homelab config files under the app's `Resources/python` directory.
+- The app still expects a local Python 3 runtime on the Mac. It checks `AGENTDESK_PYTHON_BIN` first, then common locations such as `/opt/homebrew/bin/python3.11` and `/usr/bin/python3`.
+- If you want to override the bundled homelab config, place `homelab_config.json` in the app's `userData` directory or set `HOMELAB_CONFIG`.
+- `npm run build` is the offline-friendly default and produces the signed `.app` inside a ZIP. Use `npm run build:dmg` only when the machine can reach GitHub, because DMG creation pulls an extra helper bundle.

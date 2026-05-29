@@ -1,10 +1,9 @@
 const { app, BrowserWindow, Notification, ipcMain, safeStorage } = require('electron')
 const fs = require('node:fs/promises')
+const fsSync = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 
-const PYTHON_BIN  = '/opt/homebrew/bin/python3.11'
-const API_SCRIPT  = path.join(__dirname, 'homelab_api.py')
 const API_HOST    = '127.0.0.1'
 const API_PORT    = 8765
 const API_BASE    = `http://${API_HOST}:${API_PORT}`
@@ -19,6 +18,40 @@ let secretsFile   = null
 const DEFAULT_PERSISTED_STATE = {
   sessions: [],
   currentId: null,
+}
+
+function resolveAppPath (...parts) {
+  if (!app.isPackaged) return path.join(__dirname, ...parts)
+  return path.join(process.resourcesPath, ...parts)
+}
+
+function resolvePythonBin () {
+  const candidates = [
+    process.env.AGENTDESK_PYTHON_BIN,
+    '/opt/homebrew/bin/python3.11',
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3.11',
+    '/usr/local/bin/python3',
+    '/usr/bin/python3',
+  ].filter(Boolean)
+
+  return candidates.find(candidate => fsSync.existsSync(candidate)) || 'python3'
+}
+
+function resolveApiScript () {
+  const packagedPath = resolveAppPath('python', 'homelab_api.py')
+  if (fsSync.existsSync(packagedPath)) return packagedPath
+  return resolveAppPath('homelab_api.py')
+}
+
+function resolveHomelabConfig () {
+  const userConfig = path.join(app.getPath('userData'), 'homelab_config.json')
+  if (fsSync.existsSync(userConfig)) return userConfig
+
+  const packagedConfig = resolveAppPath('python', 'homelab_config.json')
+  if (fsSync.existsSync(packagedConfig)) return packagedConfig
+
+  return resolveAppPath('homelab_config.json')
 }
 
 function getStorageFilePath () {
@@ -157,17 +190,34 @@ function showSystemNotification ({ title, body }) {
 // ── Python API spawn ──────────────────────────────────────────────────────────
 
 function spawnApi () {
-  apiProcess = spawn(PYTHON_BIN, [
-    API_SCRIPT,
+  const pythonBin = resolvePythonBin()
+  const apiScript = resolveApiScript()
+  const homelabConfig = resolveHomelabConfig()
+
+  apiProcess = spawn(pythonBin, [
+    apiScript,
     '--host', API_HOST,
     '--port', String(API_PORT),
-  ])
+  ], {
+    env: {
+      ...process.env,
+      HOMELAB_CONFIG: homelabConfig,
+    },
+  })
 
   const fwd = (data) => {
     if (mainWindow) mainWindow.webContents.send('backend-log', data.toString())
   }
   apiProcess.stdout.on('data', fwd)
   apiProcess.stderr.on('data', fwd)
+
+  apiProcess.on('error', (err) => {
+    backendOnline = false
+    if (mainWindow) {
+      mainWindow.webContents.send('backend-log', `Failed to start backend: ${err.message}\n`)
+      mainWindow.webContents.send('backend-status', { status: 'offline', error: err.message })
+    }
+  })
 
   apiProcess.on('exit', (code) => {
     backendOnline = false
