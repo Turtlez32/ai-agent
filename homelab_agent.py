@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import urllib.request
@@ -10,6 +12,7 @@ from homelab_mcp_server import (
     ping_homelab,
     run_homelab_check,
 )
+from openai_chat_stream import stream_chat_completion
 
 
 DEFAULT_BASE_URL = os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://ai.turtleware.au:11434/v1")
@@ -136,7 +139,17 @@ def api_chat_completion(
     base_url: str,
     payload: dict[str, Any],
     api_key: str | None = None,
+    on_event: Any = None,
 ) -> dict[str, Any]:
+    stream_enabled = bool(payload.get("stream"))
+    if stream_enabled:
+        return stream_chat_completion(
+            f"{normalize_base_url(base_url)}/chat/completions",
+            payload=payload,
+            api_key=api_key,
+            on_event=on_event,
+        )
+
     return http_json_request(
         f"{normalize_base_url(base_url)}/chat/completions",
         payload=payload,
@@ -211,6 +224,8 @@ def run_agent(
     think: bool = False,
     api_key: str | None = None,
     on_tool_call: Any = None,
+    on_model_event: Any = None,
+    on_content_delta: Any = None,
 ) -> str:
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt()},
@@ -218,16 +233,32 @@ def run_agent(
     ]
 
     for _ in range(max_iterations):
+        def forward_model_event(event_name: str, payload: Any) -> None:
+            if on_model_event:
+                on_model_event(event_name, payload)
+
+            if event_name != "message" or not on_content_delta:
+                return
+
+            if not isinstance(payload, dict):
+                return
+
+            for choice in payload.get("choices") or []:
+                delta = choice.get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    on_content_delta(str(content))
+
         payload = {
             "model": model,
             "messages": messages,
             "tools": TOOL_SCHEMAS,
             "tool_choice": "auto",
-            "stream": False,
+            "stream": True,
             "think": think,
         }
 
-        response = api_chat_completion(base_url, payload, api_key=api_key)
+        response = api_chat_completion(base_url, payload, api_key=api_key, on_event=forward_model_event)
         choice = (response.get("choices") or [{}])[0]
         message = choice.get("message", {})
         tool_calls = message.get("tool_calls") or []
@@ -275,8 +306,12 @@ def run_agent_with_trace(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
     api_key: str | None = None,
+    on_content_delta: Any = None,
+    on_progress_event: Any = None,
+    on_tool_event: Any = None,
 ) -> dict[str, Any]:
     tool_events: list[dict[str, Any]] = []
+    model_events: list[dict[str, Any]] = []
 
     def capture_tool_call(tool_name: str, tool_result: str) -> None:
         parsed_result: Any
@@ -295,6 +330,26 @@ def run_agent_with_trace(
             if "ok" in parsed_result:
                 event["ok"] = parsed_result.get("ok")
         tool_events.append(event)
+        if on_tool_event:
+            on_tool_event(event)
+
+    def capture_model_event(event_name: str, payload: Any) -> None:
+        if event_name != "hermes.tool.progress":
+            return
+        event: dict[str, Any] = {
+            "type": event_name,
+            "payload": payload,
+        }
+        if isinstance(payload, dict):
+            if payload.get("tool"):
+                event["tool_name"] = payload.get("tool")
+            if payload.get("label"):
+                event["label"] = payload.get("label")
+            if payload.get("status"):
+                event["status"] = payload.get("status")
+        model_events.append(event)
+        if on_progress_event:
+            on_progress_event(event)
 
     answer = run_agent(
         user_message=user_message,
@@ -304,6 +359,8 @@ def run_agent_with_trace(
         think=think,
         api_key=api_key,
         on_tool_call=capture_tool_call,
+        on_model_event=capture_model_event,
+        on_content_delta=on_content_delta,
     )
 
     return {
@@ -313,4 +370,5 @@ def run_agent_with_trace(
         "base_url": normalize_base_url(base_url),
         "answer": answer,
         "tool_events": tool_events,
+        "model_events": model_events,
     }
