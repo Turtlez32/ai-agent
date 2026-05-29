@@ -175,9 +175,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             result["service"] = SERVER_NAME
             result["normalized_base_url"] = normalize_base_url(base_url)
             send_event("done", result)
-        except BrokenPipeError:
-            return
-        except ConnectionResetError:
+        except (BrokenPipeError, ConnectionResetError):
             return
         except Exception as exc:
             try:

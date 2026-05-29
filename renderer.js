@@ -159,7 +159,6 @@ function scheduleInputProgressTick () {
     inputProgressState.index += inputProgressState.direction
     if (inputProgressState.index < 0) inputProgressState.index = 0
     if (inputProgressState.index > inputProgressBoxes.length - 1) inputProgressState.index = inputProgressBoxes.length - 1
-
     if (inputProgressState.accentFrames > 0) {
       inputProgressState.accentFrames -= 1
     }
@@ -500,7 +499,7 @@ async function handleSend () {
     const modelEvents = data.model_events || streamBubble.getState().modelEvents || []
 
     streamBubble.syncFinalState({ content: answer, toolEvents, modelEvents })
-    finalizeAgentMsg(session, streamBubble, answer, toolEvents, modelEvents)
+    finalizeAgentMsg(session, answer, toolEvents, modelEvents)
     completed = true
     await notifyIfLongRunning({
       prompt,
@@ -584,7 +583,6 @@ async function consumeChatStream (res, streamBubble) {
   if (!finalData) {
     throw new Error('Streaming response finished without a final payload.')
   }
-
   return finalData
 }
 
@@ -609,7 +607,7 @@ function parseSSEBlock (block) {
   }
 }
 
-function finalizeAgentMsg (session, streamBubble, content, toolEvents, modelEvents) {
+function finalizeAgentMsg (session, content, toolEvents, modelEvents) {
   session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
   void persistSessionsSafely()
 }
