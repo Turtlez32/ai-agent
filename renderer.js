@@ -143,7 +143,9 @@ function renderInputProgress () {
 }
 
 function scheduleInputProgressTick () {
-  if (inputProgressState.timerId) clearTimeout(inputProgressState.timerId)
+  if (inputProgressState.timerId) {
+    clearTimeout(inputProgressState.timerId)
+  }
   if (!inputProgressState.active) return
 
   inputProgressState.timerId = setTimeout(() => {
@@ -157,7 +159,9 @@ function scheduleInputProgressTick () {
     inputProgressState.index += inputProgressState.direction
     if (inputProgressState.index < 0) inputProgressState.index = 0
     if (inputProgressState.index > inputProgressBoxes.length - 1) inputProgressState.index = inputProgressBoxes.length - 1
-    if (inputProgressState.accentFrames > 0) inputProgressState.accentFrames -= 1
+    if (inputProgressState.accentFrames > 0) {
+      inputProgressState.accentFrames -= 1
+    }
 
     renderInputProgress()
     scheduleInputProgressTick()
@@ -388,6 +392,10 @@ function createStreamingAgentBubble () {
       state.content += String(delta || '')
       render()
     },
+    setContent (content) {
+      state.content = String(content || '')
+      render()
+    },
     addToolEvent (event) {
       state.toolEvents.push(event)
       render()
@@ -521,7 +529,9 @@ async function handleSend () {
 }
 
 async function consumeChatStream (res, streamBubble) {
-  if (!res.body) throw new Error('Streaming response body is unavailable.')
+  if (!res.body) {
+    throw new Error('Streaming response body is unavailable.')
+  }
 
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -565,10 +575,14 @@ async function consumeChatStream (res, streamBubble) {
 
   if (buffer.trim()) {
     const trailingEvent = parseSSEBlock(buffer)
-    if (trailingEvent?.event === 'done') finalData = trailingEvent.data || {}
+    if (trailingEvent?.event === 'done') {
+      finalData = trailingEvent.data || {}
+    }
   }
 
-  if (!finalData) throw new Error('Streaming response finished without a final payload.')
+  if (!finalData) {
+    throw new Error('Streaming response finished without a final payload.')
+  }
   return finalData
 }
 
@@ -578,8 +592,11 @@ function parseSSEBlock (block) {
   const dataLines = []
 
   for (const line of lines) {
-    if (line.startsWith('event:')) eventName = line.slice(6).trim() || 'message'
-    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    if (line.startsWith('event:')) {
+      eventName = line.slice(6).trim() || 'message'
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart())
+    }
   }
 
   if (dataLines.length === 0) return null

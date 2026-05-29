@@ -58,6 +58,7 @@ Notes:
 - `base_url` is optional and can be either `http://host:11434` or `http://host:11434/v1`
 - `api_key` is optional and, when present, is sent as `Authorization: Bearer <API_KEY>`
 - `think` is optional and defaults to `false`
+- upstream provider calls still use `POST /v1/chat/completions`, but the backend now requests `stream: true` and parses SSE internally
 
 Example response:
 
@@ -88,10 +89,26 @@ Example response:
       }
     }
   ],
+  "model_events": [],
   "service": "homelab-api",
   "normalized_base_url": "http://ai.turtleware.au:11434/v1"
 }
 ```
+
+When the upstream provider emits Hermes SSE progress frames, they are returned in `model_events` as lightweight records with the original payload.
+
+### `POST /chat/stream`
+
+This endpoint is intended for the Electron renderer when you want live UI updates.
+
+It accepts the same JSON body as `POST /chat`, but responds as Server-Sent Events with local events such as:
+
+- `status`
+- `content.delta`
+- `model.progress`
+- `tool.event`
+- `done`
+- `error`
 
 ## Electron usage
 
@@ -125,6 +142,7 @@ Recommended UI mapping:
 
 - Show `answer` in the main assistant message
 - Show `tool_events[].summary` in a tool activity panel
+- Optionally surface `model_events` for provider-native progress badges such as Hermes tool-start events
 - Use `tool_events[].result.data` only for advanced inspection or developer mode
 
 ## Named providers

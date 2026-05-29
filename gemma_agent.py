@@ -6,6 +6,8 @@ import sys
 import urllib.error
 import urllib.request
 
+from openai_chat_stream import stream_chat_completion
+
 
 DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL", "http://127.0.0.1:1234/v1")
 DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL", "gemma4")
@@ -90,7 +92,14 @@ def fetch_models(base_url, api_key=None):
     return http_json_request(f"{normalize_base_url(base_url)}/models", api_key=api_key)
 
 
-def chat_completion(base_url, payload, api_key=None):
+def chat_completion(base_url, payload, api_key=None, on_event=None):
+    if payload.get("stream"):
+        return stream_chat_completion(
+            f"{normalize_base_url(base_url)}/chat/completions",
+            payload=payload,
+            api_key=api_key,
+            on_event=on_event,
+        )
     return http_json_request(
         f"{normalize_base_url(base_url)}/chat/completions",
         payload=payload,
@@ -170,6 +179,7 @@ def run_agent_once(user_message, model, base_url, tool_functions, tool_schemas, 
             "messages": messages,
             "tools": tool_schemas,
             "tool_choice": "auto",
+            "stream": True,
             "temperature": 0.2,
         }
 
