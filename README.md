@@ -212,3 +212,60 @@ The Mac app includes named OpenAI-compatible backends for:
 
 Hermes uses bearer-token authentication, and its API key is stored through the Electron main process rather than renderer local storage.
 \
+
+## Build the desktop app
+
+You no longer need to launch AgentDesk only from VS Code.
+
+Build a local macOS app bundle with:
+
+```bash
+npm run build:dir
+```
+
+That produces:
+
+```text
+dist/mac-arm64/AgentDesk.app
+```
+
+If you want distributable artifacts such as a DMG and ZIP, run:
+
+```bash
+npm run build
+```
+
+Notes:
+
+- The packaged app includes the Python backend scripts and homelab config files under the app's `Resources/python` directory.
+- The app still expects a local Python 3 runtime on the Mac. It checks `AGENTDESK_PYTHON_BIN` first, then common locations such as `/opt/homebrew/bin/python3.11` and `/usr/bin/python3`.
+- If you want to override the bundled homelab config, place `homelab_config.json` in the app's `userData` directory or set `HOMELAB_CONFIG`.
+- `npm run build` is the offline-friendly default and produces the signed `.app` inside a ZIP. Use `npm run build:dmg` only when the machine can reach GitHub, because DMG creation pulls an extra helper bundle.
+
+## GitLab pipeline
+
+This repo now includes:
+
+- [.gitlab-ci.yml](/Users/twadmin/repo/apps/AI-Agent/.gitlab-ci.yml)
+- [.gitlab/release_gitlab.py](/Users/twadmin/repo/apps/AI-Agent/.gitlab/release_gitlab.py)
+
+Pipeline behavior:
+
+- `verify` runs syntax checks for the Electron and Python entry points
+- `build_macos` builds the macOS app and ZIP artifact
+- `release_gitlab` runs only on tags, uploads the ZIP and blockmap to the GitLab generic package registry, and creates or updates a GitLab Release
+
+Important assumptions:
+
+- The project needs a GitLab runner tagged `macos`
+- That runner must have Node, npm, and Python 3 available
+- The release pipeline currently publishes the macOS arm64 ZIP as the primary artifact
+
+Suggested release flow:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+That tag should trigger the release stage and publish the packaged app to GitLab.
