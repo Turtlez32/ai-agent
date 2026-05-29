@@ -18,6 +18,15 @@ default:
       - .cache/electron-builder/
       - .cache/npm/
       - node_modules/
+  before_script:
+    - export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    - echo "PATH=$PATH"
+    - which node
+    - which npm
+    - which python3
+    - node -v
+    - npm -v
+    - python3 --version
 
 workflow:
   rules:
