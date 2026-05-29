@@ -16,6 +16,7 @@ This workspace already has Python tools in:
 5. prints the final answer
 
 It is designed for local servers like LM Studio at `http://127.0.0.1:1234/v1`.
+Internally, the agent now keeps the same `/v1/chat/completions` endpoint but requests `stream: true`, parses SSE chunks, reconstructs tool calls, and tolerates Hermes-specific `hermes.tool.progress` events.
 
 ## Quick start
 
@@ -175,6 +176,13 @@ Optional flags:
 
 - `--verbose` prints each tool call and raw tool result
 - `--think false` asks Ollama not to expose thinking
+
+## Streaming compatibility notes
+
+- The Python agents keep using OpenAI-style `POST /v1/chat/completions`.
+- Requests now set `stream: true` and assemble the final assistant message from SSE chunks.
+- Incremental `tool_calls` deltas are merged back into the same shape the rest of the agent loop already expects.
+- Hermes-specific `event: hermes.tool.progress` frames are handled separately so they do not break JSON parsing.
 
 ## Local HTTP API
 
