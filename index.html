@@ -85,11 +85,19 @@
     .history-item {
       padding: 9px 10px; border-radius: var(--radius); cursor: pointer;
       transition: background 0.12s; margin-bottom: 2px;
-      display: flex; flex-direction: column; gap: 3px;
+      display: flex; align-items: flex-start; gap: 8px;
       border: 1px solid transparent;
     }
     .history-item:hover { background: var(--bg-hover); }
     .history-item.active { background: var(--blue-soft); border-color: var(--agent-border); }
+
+    .history-item-main {
+      min-width: 0;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
 
     .history-item-title {
       font-size: 13px; font-weight: 500; color: var(--text-primary);
@@ -98,6 +106,28 @@
     .history-item.active .history-item-title { color: var(--blue); }
 
     .history-item-meta { font-size: 11px; color: var(--text-muted); display: flex; align-items: center; gap: 6px; }
+
+    .history-delete-btn {
+      width: 24px;
+      height: 24px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      flex-shrink: 0;
+      opacity: 0;
+      transition: opacity 0.12s, color 0.12s, border-color 0.12s, background 0.12s;
+    }
+    .history-item:hover .history-delete-btn,
+    .history-item.active .history-delete-btn {
+      opacity: 1;
+    }
+    .history-delete-btn:hover {
+      color: var(--red);
+      border-color: rgba(255,77,106,0.28);
+      background: rgba(255,77,106,0.08);
+    }
 
     .status-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
     .status-dot.green { background: var(--green); box-shadow: 0 0 5px var(--green); }
@@ -140,12 +170,31 @@
     .setting-row label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.9px; color: var(--text-muted); }
 
     .setting-row input[type="text"],
-    .setting-row input[type="number"] {
+    .setting-row input[type="number"],
+    .setting-row input[type="password"],
+    .setting-row select {
       background: var(--bg-hover); border: 1px solid var(--border);
       border-radius: 5px; padding: 5px 8px;
       font-size: 12px; color: var(--text-primary); outline: none; width: 100%;
     }
     .setting-row input:focus { border-color: var(--border-focus); }
+    .setting-row select:focus { border-color: var(--border-focus); }
+
+    .setting-row-actions { display: flex; align-items: center; gap: 8px; }
+    .settings-btn {
+      padding: 7px 10px;
+      background: var(--bg-hover);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      color: var(--text-primary);
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color 0.12s, color 0.12s;
+    }
+    .settings-btn:hover { border-color: var(--blue); color: var(--blue); }
+    .settings-note { font-size: 11px; color: var(--text-sec); min-height: 16px; }
+    .settings-note.ok { color: var(--green); }
+    .settings-note.err { color: var(--red); }
 
     .setting-row-inline { display: flex; align-items: center; justify-content: space-between; }
     .setting-row-inline label { font-size: 11px; color: var(--text-sec); font-weight: 500; text-transform: none; letter-spacing: 0; }
@@ -289,24 +338,7 @@
     }
     .tool-tick.ok  { color: var(--green); }
     .tool-tick.err { color: var(--red); }
-    .tool-spinner {
-      width: 11px; height: 11px; border-radius: 50%;
-      border: 2px solid rgba(42, 92, 255, 0.18);
-      border-top-color: var(--blue);
-      animation: spin 0.8s linear infinite;
-      flex-shrink: 0;
-    }
     .tool-block pre { white-space: pre-wrap; word-break: break-all; color: var(--text-sec); }
-
-    .tool-block.loading {
-      border-left-color: var(--amber);
-    }
-    .tool-block.loading .tool-block-label {
-      color: var(--amber);
-    }
-    .tool-block-note {
-      font-size: 12px; color: var(--text-sec); font-family: inherit;
-    }
 
     /* typing indicator */
     .typing-indicator {
@@ -324,9 +356,6 @@
     @keyframes bounce {
       0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
       30%            { transform: translateY(-5px); opacity: 1; }
-    }
-    @keyframes spin {
-      to { transform: rotate(360deg); }
     }
 
     /* ── INPUT ───────────────────────────────────────────────────────────── */
@@ -412,6 +441,10 @@
           <span class="agent-status-value warn" id="agent-status-value">◌ Connecting…</span>
         </div>
         <div class="agent-status-row">
+          <span class="agent-status-label">Provider</span>
+          <span class="agent-status-value" id="provider-display">AI Homelab</span>
+        </div>
+        <div class="agent-status-row">
           <span class="agent-status-label">Model</span>
           <span class="agent-status-value" id="model-display">gemma4:e4b</span>
         </div>
@@ -427,12 +460,26 @@
       <!-- Settings panel (collapsed by default) -->
       <div class="settings-panel" id="settings-panel">
         <div class="setting-row">
+          <label>Backend</label>
+          <select id="cfg-provider"></select>
+        </div>
+        <div class="setting-row">
           <label>Model</label>
           <input type="text" id="cfg-model" placeholder="gemma4:e4b" />
         </div>
         <div class="setting-row">
           <label>Base URL</label>
           <input type="text" id="cfg-baseurl" placeholder="http://host:11434" />
+        </div>
+        <div class="setting-row">
+          <label>Bearer API Key</label>
+          <input type="password" id="cfg-apikey" placeholder="Optional unless required by provider" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-row-actions">
+            <button class="settings-btn" id="test-connection-btn" type="button">Test Connection</button>
+            <span class="settings-note" id="test-connection-status"></span>
+          </div>
         </div>
         <div class="setting-row">
           <label>Max Iterations</label>

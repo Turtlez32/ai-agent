@@ -5,5 +5,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onBackendLog:    (cb) => ipcRenderer.on('backend-log',    (_, v) => cb(v)),
   loadSessions:    () => ipcRenderer.invoke('storage:load-sessions'),
   saveSessions:    (state) => ipcRenderer.invoke('storage:save-sessions', state),
+  loadProviderKey: (providerId) => ipcRenderer.invoke('secrets:load-provider-key', providerId),
+  saveProviderKey: (providerId, apiKey) => ipcRenderer.invoke('secrets:save-provider-key', providerId, apiKey),
   notify:          (payload) => ipcRenderer.invoke('system:notify', payload),
 })

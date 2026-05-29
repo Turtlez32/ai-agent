@@ -6,9 +6,29 @@ const API_BASE = 'http://127.0.0.1:8765'
 
 marked.use({ breaks: true, gfm: true })
 
+const PROVIDERS = {
+  'ai-homelab': {
+    name: 'AI Homelab',
+    baseUrl: 'http://ai.turtleware.au:11434',
+    model: 'gemma4:e4b',
+    requiresApiKey: false,
+  },
+  'hermes-homelab': {
+    name: 'Hermes Homelab',
+    baseUrl: 'http://hermes.turtleware.au:8642/v1',
+    model: 'hermes-agent',
+    requiresApiKey: true,
+  },
+}
+
 const DEFAULT_CONFIG = {
-  model:         'gemma4:e4b',
-  baseUrl:       'http://ai.turtleware.au:11434',
+  providerId:    'ai-homelab',
+  providerConfigs: Object.fromEntries(
+    Object.entries(PROVIDERS).map(([id, provider]) => [
+      id,
+      { baseUrl: provider.baseUrl, model: provider.model },
+    ])
+  ),
   maxIterations: 8,
   think:         false,
 }
@@ -19,9 +39,12 @@ const LONG_RUNNING_NOTIFICATION_MS = 15_000
 
 let sessions        = []
 let currentId       = null
-let config          = JSON.parse(localStorage.getItem('agentdesk-config')   || JSON.stringify(DEFAULT_CONFIG))
+let config          = normalizeConfig(
+  JSON.parse(localStorage.getItem('agentdesk-config') || JSON.stringify(DEFAULT_CONFIG))
+)
 let abortController = null
 let isLoading       = false
+let providerSecrets = {}
 
 function readLegacySessionState () {
   return {
@@ -41,14 +64,58 @@ const newSessionBtn   = document.getElementById('new-session-btn')
 const agentStatusEl   = document.getElementById('agent-status-value')
 const toolsCountEl    = document.getElementById('tools-count')
 const modelBadgeEl    = document.getElementById('model-badge')
+const modelDisplayEl  = document.getElementById('model-display')
+const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
 const settingsToggle  = document.getElementById('settings-toggle')
 const settingsPanel   = document.getElementById('settings-panel')
+const providerInput   = document.getElementById('cfg-provider')
 const modelInput      = document.getElementById('cfg-model')
 const baseUrlInput    = document.getElementById('cfg-baseurl')
+const apiKeyInput     = document.getElementById('cfg-apikey')
+const testConnectionBtn = document.getElementById('test-connection-btn')
+const testConnectionStatusEl = document.getElementById('test-connection-status')
 const thinkInput      = document.getElementById('cfg-think')
 const maxIterInput    = document.getElementById('cfg-max-iter')
 const welcomeMsg      = document.getElementById('welcome-msg')
+
+function normalizeConfig (rawConfig) {
+  const nextConfig = {
+    providerId: rawConfig?.providerId || DEFAULT_CONFIG.providerId,
+    providerConfigs: {},
+    maxIterations: parseInt(rawConfig?.maxIterations, 10) || DEFAULT_CONFIG.maxIterations,
+    think: Boolean(rawConfig?.think),
+  }
+
+  Object.entries(PROVIDERS).forEach(([id, provider]) => {
+    const legacyBaseUrl = rawConfig?.baseUrl
+    const legacyModel = rawConfig?.model
+    const rawProviderConfig = rawConfig?.providerConfigs?.[id] || {}
+
+    nextConfig.providerConfigs[id] = {
+      baseUrl: rawProviderConfig.baseUrl || (id === nextConfig.providerId && legacyBaseUrl) || provider.baseUrl,
+      model: rawProviderConfig.model || (id === nextConfig.providerId && legacyModel) || provider.model,
+    }
+  })
+
+  if (!PROVIDERS[nextConfig.providerId]) {
+    nextConfig.providerId = DEFAULT_CONFIG.providerId
+  }
+
+  return nextConfig
+}
+
+function getActiveProviderId () {
+  return config.providerId
+}
+
+function getProviderDefinition (providerId = getActiveProviderId()) {
+  return PROVIDERS[providerId] || PROVIDERS[DEFAULT_CONFIG.providerId]
+}
+
+function getActiveProviderConfig () {
+  return config.providerConfigs[getActiveProviderId()] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+}
 
 /* ── Session helpers ──────────────────────────────────────────────────────── */
 
@@ -59,6 +126,26 @@ function createSession () {
   const s  = { id, title: 'New Session', createdAt: new Date().toISOString(), messages: [] }
   sessions.unshift(s)
   return s
+}
+
+async function deleteSession (id) {
+  const index = sessions.findIndex(s => s.id === id)
+  if (index === -1) return
+
+  const wasActive = currentId === id
+  sessions.splice(index, 1)
+
+  if (sessions.length === 0) {
+    const nextSession = createSession()
+    currentId = nextSession.id
+  } else if (wasActive) {
+    const fallback = sessions[Math.min(index, sessions.length - 1)]
+    currentId = fallback.id
+  }
+
+  await persistSessionsSafely()
+  renderSessions()
+  renderChat()
 }
 
 async function persistSessions () {
@@ -103,12 +190,19 @@ function renderSessions () {
     el.className = 'history-item' + (s.id === currentId ? ' active' : '')
     const dot = s.id === currentId ? 'green' : 'muted'
     el.innerHTML = `
-      <div class="history-item-title">${esc(s.title)}</div>
-      <div class="history-item-meta">
-        <span class="status-dot ${dot}"></span>
-        ${relativeDate(s.createdAt)}
-      </div>`
+      <div class="history-item-main">
+        <div class="history-item-title">${esc(s.title)}</div>
+        <div class="history-item-meta">
+          <span class="status-dot ${dot}"></span>
+          ${relativeDate(s.createdAt)}
+        </div>
+      </div>
+      <button class="history-delete-btn" type="button" aria-label="Delete conversation" title="Delete conversation">×</button>`
     el.addEventListener('click', () => { void switchSession(s.id) })
+    el.querySelector('.history-delete-btn')?.addEventListener('click', event => {
+      event.stopPropagation()
+      void deleteSession(s.id)
+    })
     sessionsList.appendChild(el)
   })
 }
@@ -167,13 +261,6 @@ function showTyping () {
   el.className = 'msg agent'
   el.innerHTML = `
     <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
-    <div class="tool-block loading">
-      <div class="tool-block-label">
-        <span class="tool-spinner"></span>
-        Tool · Working…
-      </div>
-      <div class="tool-block-note">Running the next check or tool call.</div>
-    </div>
     <div class="typing-indicator">
       <div class="dot"></div><div class="dot"></div><div class="dot"></div>
     </div>`
@@ -191,6 +278,9 @@ async function handleSend () {
   const prompt = userInput.value.trim()
   if (!prompt || isLoading) return
   const startedAt = Date.now()
+  const activeProviderId = getActiveProviderId()
+  const activeProviderConfig = getActiveProviderConfig()
+  const apiKey = providerSecrets[activeProviderId] || ''
 
   // Ensure active session
   if (!currentId || !getSession(currentId)) {
@@ -226,8 +316,9 @@ async function handleSend () {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         prompt,
-        model:          config.model,
-        base_url:       config.baseUrl,
+        model:          activeProviderConfig.model,
+        base_url:       activeProviderConfig.baseUrl,
+        api_key:        apiKey,
         max_iterations: config.maxIterations,
         think:          config.think,
       }),
@@ -340,19 +431,150 @@ settingsToggle.addEventListener('click', () => {
   settingsPanel.classList.toggle('open')
 })
 
+function populateProviderOptions () {
+  providerInput.innerHTML = ''
+
+  Object.entries(PROVIDERS).forEach(([id, provider]) => {
+    const option = document.createElement('option')
+    option.value = id
+    option.textContent = provider.name
+    providerInput.appendChild(option)
+  })
+}
+
+function setConnectivityStatus (message = '', status = '') {
+  testConnectionStatusEl.textContent = message
+  testConnectionStatusEl.className = `settings-note${status ? ` ${status}` : ''}`
+}
+
+function refreshProviderSettingsUI () {
+  const providerId = getActiveProviderId()
+  const provider = getProviderDefinition(providerId)
+  const providerConfig = getActiveProviderConfig()
+
+  providerInput.value = providerId
+  modelInput.value = providerConfig.model
+  baseUrlInput.value = providerConfig.baseUrl
+  apiKeyInput.value = providerSecrets[providerId] || ''
+  apiKeyInput.placeholder = provider.requiresApiKey
+    ? 'Required for this provider'
+    : 'Optional unless required by provider'
+}
+
+function refreshProviderBadges () {
+  const provider = getProviderDefinition()
+  const providerConfig = getActiveProviderConfig()
+
+  providerDisplayEl.textContent = provider.name
+  modelDisplayEl.textContent = providerConfig.model
+  modelBadgeEl.textContent = providerConfig.model
+}
+
 function applyConfig () {
-  config.model         = modelInput.value.trim()   || DEFAULT_CONFIG.model
-  config.baseUrl       = baseUrlInput.value.trim() || DEFAULT_CONFIG.baseUrl
+  const providerId = providerInput.value || DEFAULT_CONFIG.providerId
+  const providerDefaults = getProviderDefinition(providerId)
+
+  config.providerId = providerId
+  config.providerConfigs[providerId] = {
+    model: modelInput.value.trim() || providerDefaults.model,
+    baseUrl: baseUrlInput.value.trim() || providerDefaults.baseUrl,
+  }
   config.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
   config.think         = thinkInput.checked
-  modelBadgeEl.textContent = config.model
+
+  providerSecrets[providerId] = apiKeyInput.value.trim()
+  void window.electronAPI.saveProviderKey(providerId, providerSecrets[providerId]).catch(err => {
+    console.error('Failed to save provider API key', err)
+    setConnectivityStatus(err.message, 'err')
+  })
+
+  refreshProviderBadges()
   persistConfig()
 }
 
-modelInput.addEventListener('change',   applyConfig)
+async function handleProviderChange () {
+  const previousProviderId = config.providerId
+  const previousDefaults = getProviderDefinition(previousProviderId)
+
+  config.providerConfigs[previousProviderId] = {
+    model: modelInput.value.trim() || previousDefaults.model,
+    baseUrl: baseUrlInput.value.trim() || previousDefaults.baseUrl,
+  }
+  config.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
+  config.think = thinkInput.checked
+  providerSecrets[previousProviderId] = apiKeyInput.value.trim()
+  void window.electronAPI.saveProviderKey(previousProviderId, providerSecrets[previousProviderId]).catch(err => {
+    console.error('Failed to save provider API key', err)
+    setConnectivityStatus(err.message, 'err')
+  })
+
+  const nextProviderId = providerInput.value || DEFAULT_CONFIG.providerId
+
+  if (!Object.prototype.hasOwnProperty.call(providerSecrets, nextProviderId)) {
+    try {
+      providerSecrets[nextProviderId] = await window.electronAPI.loadProviderKey(nextProviderId) || ''
+    } catch (err) {
+      console.error('Failed to load provider API key', err)
+      providerSecrets[nextProviderId] = ''
+      setConnectivityStatus(err.message, 'err')
+    }
+  }
+
+  config.providerId = nextProviderId
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
+  persistConfig()
+  setConnectivityStatus('')
+}
+
+async function testConnection () {
+  applyConfig()
+
+  const providerId = getActiveProviderId()
+  const providerConfig = getActiveProviderConfig()
+  const provider = getProviderDefinition(providerId)
+
+  if (provider.requiresApiKey && !providerSecrets[providerId]) {
+    setConnectivityStatus('API key required', 'err')
+    return
+  }
+
+  testConnectionBtn.disabled = true
+  setConnectivityStatus('Testing…')
+
+  try {
+    const res = await fetch(`${API_BASE}/test-connection`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        base_url: providerConfig.baseUrl,
+        api_key: providerSecrets[providerId] || '',
+      }),
+    })
+    const data = await res.json()
+
+    if (data.ok) {
+      const count = Number.isFinite(data.models_count) ? `${data.models_count} model(s)` : 'success'
+      setConnectivityStatus(`Connected · ${count}`, 'ok')
+      return
+    }
+
+    const message = data?.error?.message || 'Connection failed'
+    setConnectivityStatus(message, 'err')
+  } catch (err) {
+    setConnectivityStatus(err.message, 'err')
+  } finally {
+    testConnectionBtn.disabled = false
+  }
+}
+
+providerInput.addEventListener('change', handleProviderChange)
+modelInput.addEventListener('change', applyConfig)
 baseUrlInput.addEventListener('change', applyConfig)
+apiKeyInput.addEventListener('change', applyConfig)
 maxIterInput.addEventListener('change', applyConfig)
-thinkInput.addEventListener('change',   applyConfig)
+thinkInput.addEventListener('change', applyConfig)
+testConnectionBtn.addEventListener('click', () => { void testConnection() })
 
 /* ── Backend status ───────────────────────────────────────────────────────── */
 
@@ -423,12 +645,14 @@ async function init () {
     currentId = legacyState.currentId
   }
 
+  populateProviderOptions()
+  providerSecrets[config.providerId] = await window.electronAPI.loadProviderKey(config.providerId) || ''
+
   // Seed settings inputs from stored config
-  modelInput.value    = config.model
-  baseUrlInput.value  = config.baseUrl
   maxIterInput.value  = config.maxIterations
   thinkInput.checked  = config.think
-  modelBadgeEl.textContent = config.model
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
 
   // Ensure there is at least one session
   if (sessions.length === 0) {
@@ -458,11 +682,11 @@ init().catch(err => {
     currentId = sessions[0].id
   }
 
-  modelInput.value    = config.model
-  baseUrlInput.value  = config.baseUrl
+  populateProviderOptions()
   maxIterInput.value  = config.maxIterations
   thinkInput.checked  = config.think
-  modelBadgeEl.textContent = config.model
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
 
   renderSessions()
   renderChat()

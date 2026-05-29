@@ -45,6 +45,7 @@ Request body:
   "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
   "model": "gemma4:e4b",
   "base_url": "http://ai.turtleware.au:11434",
+  "api_key": "",
   "max_iterations": 8,
   "think": false
 }
@@ -55,6 +56,7 @@ Notes:
 - `prompt` is required
 - `model` is optional and defaults to `gemma4:e4b`
 - `base_url` is optional and can be either `http://host:11434` or `http://host:11434/v1`
+- `api_key` is optional and, when present, is sent as `Authorization: Bearer <API_KEY>`
 - `think` is optional and defaults to `false`
 
 Example response:
@@ -111,6 +113,7 @@ const response = await fetch("http://127.0.0.1:8765/chat", {
     prompt: 'Run the homelab check "server_ups" and summarize it.',
     model: "gemma4:e4b",
     base_url: "http://ai.turtleware.au:11434",
+    api_key: "",
     think: false,
   }),
 });
@@ -123,6 +126,19 @@ Recommended UI mapping:
 - Show `answer` in the main assistant message
 - Show `tool_events[].summary` in a tool activity panel
 - Use `tool_events[].result.data` only for advanced inspection or developer mode
+
+## Named providers
+
+The desktop app now includes these OpenAI-compatible providers:
+
+- `AI Homelab` at `http://ai.turtleware.au:11434`
+- `Hermes Homelab` at `http://hermes.turtleware.au:8642/v1`
+
+Hermes defaults to the `hermes-agent` model and supports bearer-token authentication.
+
+## Connectivity test
+
+`POST /test-connection` performs a provider health check by calling `GET /v1/models` with the selected base URL and bearer token.
 
 ## Suggested Electron flow
 

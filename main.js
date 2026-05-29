@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Notification, ipcMain } = require('electron')
+const { app, BrowserWindow, Notification, ipcMain, safeStorage } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
@@ -14,6 +14,7 @@ let apiProcess    = null
 let pollTimer     = null
 let backendOnline = false
 let storageFile   = null
+let secretsFile   = null
 
 const DEFAULT_PERSISTED_STATE = {
   sessions: [],
@@ -22,6 +23,10 @@ const DEFAULT_PERSISTED_STATE = {
 
 function getStorageFilePath () {
   return path.join(app.getPath('userData'), 'agentdesk-sessions.json')
+}
+
+function getSecretsFilePath () {
+  return path.join(app.getPath('userData'), 'agentdesk-secrets.json')
 }
 
 async function loadPersistedState () {
@@ -56,6 +61,67 @@ async function savePersistedState (state) {
   await fs.rename(tmpFile, storageFile)
 
   return nextState
+}
+
+async function loadSecretsState () {
+  try {
+    const raw = await fs.readFile(secretsFile, 'utf8')
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch (err) {
+    if (err.code === 'ENOENT') return {}
+    if (err instanceof SyntaxError) {
+      const corruptFile = `${secretsFile}.corrupt-${Date.now()}`
+      await fs.rename(secretsFile, corruptFile).catch(() => {})
+      return {}
+    }
+    throw err
+  }
+}
+
+async function saveSecretsState (state) {
+  await fs.mkdir(path.dirname(secretsFile), { recursive: true })
+
+  const tmpFile = `${secretsFile}.tmp`
+  await fs.writeFile(tmpFile, JSON.stringify(state, null, 2), 'utf8')
+  await fs.rename(tmpFile, secretsFile)
+}
+
+function encryptSecret (value) {
+  if (!value) return null
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure storage is unavailable on this Mac.')
+  }
+  return safeStorage.encryptString(value).toString('base64')
+}
+
+function decryptSecret (value) {
+  if (!value) return ''
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('Secure storage is unavailable on this Mac.')
+  }
+  return safeStorage.decryptString(Buffer.from(value, 'base64'))
+}
+
+async function loadProviderSecret (providerId) {
+  const secrets = await loadSecretsState()
+  return decryptSecret(secrets?.providers?.[providerId]?.apiKey)
+}
+
+async function saveProviderSecret (providerId, apiKey) {
+  const secrets = await loadSecretsState()
+  const nextSecrets = {
+    ...secrets,
+    providers: {
+      ...(secrets.providers || {}),
+      [providerId]: {
+        apiKey: encryptSecret(apiKey),
+      },
+    },
+  }
+
+  await saveSecretsState(nextSecrets)
+  return { ok: true }
 }
 
 // ── Window ────────────────────────────────────────────────────────────────────
@@ -135,9 +201,14 @@ async function pollHealth () {
 
 app.whenReady().then(() => {
   storageFile = getStorageFilePath()
+  secretsFile = getSecretsFilePath()
 
   ipcMain.handle('storage:load-sessions', async () => loadPersistedState())
   ipcMain.handle('storage:save-sessions', async (_, state) => savePersistedState(state))
+  ipcMain.handle('secrets:load-provider-key', async (_, providerId) => loadProviderSecret(String(providerId || '')))
+  ipcMain.handle('secrets:save-provider-key', async (_, providerId, apiKey) => (
+    saveProviderSecret(String(providerId || ''), String(apiKey || ''))
+  ))
   ipcMain.handle('system:notify', async (_, payload) => showSystemNotification(payload || {}))
 
   createWindow()

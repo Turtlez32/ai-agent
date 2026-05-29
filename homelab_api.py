@@ -7,6 +7,7 @@ from homelab_agent import (
     DEFAULT_BASE_URL,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MODEL,
+    fetch_models,
     list_tools,
     normalize_base_url,
     run_agent_with_trace,
@@ -60,6 +61,10 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         self._write_json(404, {"ok": False, "error": {"message": "Not found"}})
 
     def do_POST(self) -> None:
+        if self.path == "/test-connection":
+            self._handle_test_connection()
+            return
+
         if self.path != "/chat":
             self._write_json(404, {"ok": False, "error": {"message": "Not found"}})
             return
@@ -85,6 +90,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         base_url = str(payload.get("base_url") or DEFAULT_BASE_URL)
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
         think = bool(payload.get("think", False))
+        api_key = str(payload.get("api_key") or "").strip() or None
 
         try:
             result = run_agent_with_trace(
@@ -93,6 +99,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 base_url=base_url,
                 max_iterations=max_iterations,
                 think=think,
+                api_key=api_key,
             )
         except Exception as exc:
             self._write_json(
@@ -110,6 +117,42 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         result["service"] = SERVER_NAME
         result["normalized_base_url"] = normalize_base_url(base_url)
         self._write_json(200, result)
+
+    def _handle_test_connection(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._write_json(400, {"ok": False, "error": {"message": str(exc)}})
+            return
+
+        base_url = str(payload.get("base_url") or DEFAULT_BASE_URL).strip()
+        api_key = str(payload.get("api_key") or "").strip() or None
+
+        try:
+            models_response = fetch_models(base_url=base_url, api_key=api_key)
+        except Exception as exc:
+            self._write_json(
+                200,
+                {
+                    "ok": False,
+                    "normalized_base_url": normalize_base_url(base_url),
+                    "error": {
+                        "type": type(exc).__name__,
+                        "message": str(exc),
+                    },
+                },
+            )
+            return
+
+        self._write_json(
+            200,
+            {
+                "ok": True,
+                "normalized_base_url": normalize_base_url(base_url),
+                "models_count": len(models_response.get("data", [])),
+                "models_response": models_response,
+            },
+        )
 
     def _read_json_body(self) -> dict[str, Any]:
         content_length = self.headers.get("Content-Length")

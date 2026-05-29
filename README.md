@@ -191,6 +191,16 @@ Endpoints:
 - `GET /health`
 - `GET /tools`
 - `POST /chat`
+- `POST /test-connection`
 
 See [ELECTRON_API.md](/Users/twadmin/repo/apps/AI-Agent/ELECTRON_API.md) for integration details and request/response examples.
+
+## Desktop providers
+
+The Mac app includes named OpenAI-compatible backends for:
+
+- `AI Homelab` with default URL `http://ai.turtleware.au:11434`
+- `Hermes Homelab` with default URL `http://hermes.turtleware.au:8642/v1` and default model `hermes-agent`
+
+Hermes uses bearer-token authentication, and its API key is stored through the Electron main process rather than renderer local storage.
 \

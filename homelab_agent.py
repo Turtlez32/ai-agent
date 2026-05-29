@@ -107,6 +107,21 @@ def normalize_base_url(base_url: str) -> str:
     return normalized
 
 
+def http_json_request(
+    url: str,
+    payload: dict[str, Any] | None = None,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers=headers)
+    with urllib.request.urlopen(request) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
 def system_prompt() -> str:
     return (
         "You are a concise homelab assistant. "
@@ -117,14 +132,20 @@ def system_prompt() -> str:
     )
 
 
-def api_chat_completion(base_url: str, payload: dict[str, Any]) -> dict[str, Any]:
-    request = urllib.request.Request(
+def api_chat_completion(
+    base_url: str,
+    payload: dict[str, Any],
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    return http_json_request(
         f"{normalize_base_url(base_url)}/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        payload=payload,
+        api_key=api_key,
     )
-    with urllib.request.urlopen(request) as response:
-        return json.loads(response.read().decode("utf-8"))
+
+
+def fetch_models(base_url: str, api_key: str | None = None) -> dict[str, Any]:
+    return http_json_request(f"{normalize_base_url(base_url)}/models", api_key=api_key)
 
 
 def parse_tool_arguments(raw_arguments: Any) -> dict[str, Any]:
@@ -188,6 +209,7 @@ def run_agent(
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
+    api_key: str | None = None,
     on_tool_call: Any = None,
 ) -> str:
     messages: list[dict[str, Any]] = [
@@ -205,7 +227,7 @@ def run_agent(
             "think": think,
         }
 
-        response = api_chat_completion(base_url, payload)
+        response = api_chat_completion(base_url, payload, api_key=api_key)
         choice = (response.get("choices") or [{}])[0]
         message = choice.get("message", {})
         tool_calls = message.get("tool_calls") or []
@@ -252,6 +274,7 @@ def run_agent_with_trace(
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
+    api_key: str | None = None,
 ) -> dict[str, Any]:
     tool_events: list[dict[str, Any]] = []
 
@@ -279,6 +302,7 @@ def run_agent_with_trace(
         base_url=base_url,
         max_iterations=max_iterations,
         think=think,
+        api_key=api_key,
         on_tool_call=capture_tool_call,
     )
 
