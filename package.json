@@ -4,10 +4,49 @@
   "description": "Homelab AI Agent Desktop",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "build": "electron-builder --mac zip",
+    "build:dir": "electron-builder --mac dir",
+    "build:dmg": "electron-builder --mac dmg",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "au.turtleware.agentdesk",
+    "productName": "AgentDesk",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "renderer.js",
+      "index.html",
+      "package.json",
+      "node_modules/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": ".",
+        "to": "python",
+        "filter": [
+          "*.py",
+          "homelab_config.json",
+          "homelab_config.example.json",
+          "requirements-mcp.txt"
+        ]
+      }
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "target": [
+        "zip"
+      ]
+    }
   },
   "devDependencies": {
-    "electron": "^31.0.0"
+    "electron": "^31.0.0",
+    "electron-builder": "^26.8.1"
   },
   "dependencies": {
     "marked": "^18.0.4"
