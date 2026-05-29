@@ -19,7 +19,7 @@ default:
       - .cache/npm/
       - node_modules/
   before_script:
-    - export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    - export PATH="/Users/twadmin/.local/share/fnm/node-versions/v24.15.0/installation/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     - echo "PATH=$PATH"
     - which node
     - which npm
