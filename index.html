@@ -60,16 +60,30 @@
     .logo-text { font-size: 15px; font-weight: 700; letter-spacing: -0.3px; }
     .logo-text span { color: var(--blue); }
 
-    .new-chat-btn {
+    .new-session-row {
       margin: 13px 12px 4px;
-      padding: 9px 14px;
+      display: flex;
+      gap: 8px;
+    }
+    .new-session-btn {
+      flex: 1;
+      min-width: 0;
+      padding: 9px 0;
       background: var(--blue-soft); border: 1px solid var(--agent-border);
       border-radius: var(--radius); color: var(--blue);
-      font-size: 13px; font-weight: 600; cursor: pointer;
-      display: flex; align-items: center; gap: 8px;
-      transition: background 0.15s, box-shadow 0.15s;
+      font-size: 15px; font-weight: 600; cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      transition: background 0.15s, box-shadow 0.15s, transform 0.15s;
     }
-    .new-chat-btn:hover { background: rgba(42,92,255,0.2); box-shadow: 0 0 10px var(--blue-glow); }
+    .new-session-btn:hover {
+      background: rgba(42,92,255,0.2);
+      box-shadow: 0 0 10px var(--blue-glow);
+      transform: translateY(-1px);
+    }
+    .new-session-btn[data-profile="reflection"] { color: #76d6b7; border-color: rgba(118,214,183,0.28); background: rgba(118,214,183,0.08); }
+    .new-session-btn[data-profile="reflection"]:hover { background: rgba(118,214,183,0.16); box-shadow: 0 0 10px rgba(118,214,183,0.18); }
+    .new-session-btn[data-profile="homelab"] { color: #ffcb72; border-color: rgba(255,203,114,0.28); background: rgba(255,203,114,0.08); }
+    .new-session-btn[data-profile="homelab"]:hover { background: rgba(255,203,114,0.16); box-shadow: 0 0 10px rgba(255,203,114,0.16); }
 
     .sidebar-section-label {
       padding: 10px 16px 5px;
@@ -208,7 +222,47 @@
       display: flex; align-items: center; padding: 0 20px; gap: 12px;
       background: var(--bg-surface); flex-shrink: 0;
     }
-    .topbar-title { font-size: 14px; font-weight: 600; flex: 1; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .topbar-title-group {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .topbar-title { font-size: 14px; font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .topbar-title-input {
+      display: none;
+      width: min(360px, 100%);
+      background: var(--bg-elevated);
+      border: 1px solid var(--agent-border);
+      color: var(--text-primary);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-size: 14px;
+      font-weight: 600;
+      outline: none;
+    }
+    .topbar-title-input.editing { display: block; }
+    .topbar-title.hidden { display: none; }
+    .topbar-edit-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
+      flex-shrink: 0;
+    }
+    .topbar-edit-btn:hover {
+      border-color: var(--agent-border);
+      color: var(--blue);
+      background: var(--blue-soft);
+    }
     .model-badge {
       padding: 3px 10px; background: var(--blue-soft); border: 1px solid var(--agent-border);
       border-radius: 20px; font-size: 11px; font-weight: 600; color: var(--blue); letter-spacing: 0.3px;
@@ -502,9 +556,11 @@
       <div class="logo-text"><span>Agent</span>Desk</div>
     </div>
 
-    <button class="new-chat-btn" id="new-session-btn">
-      <span>＋</span> New Session
-    </button>
+    <div class="new-session-row">
+      <button class="new-session-btn" data-profile="chat" type="button" aria-label="New chat session" title="New Chat Session">💬</button>
+      <button class="new-session-btn" data-profile="reflection" type="button" aria-label="New reflection session" title="New Reflection Session">✦</button>
+      <button class="new-session-btn" data-profile="homelab" type="button" aria-label="New homelab session" title="New Homelab Session">🛠</button>
+    </div>
 
     <div class="sidebar-section-label">Sessions</div>
 
@@ -545,6 +601,10 @@
           <input type="text" id="cfg-model" placeholder="gemma4:e4b" />
         </div>
         <div class="setting-row">
+          <label>System Prompt</label>
+          <textarea id="cfg-system-prompt" placeholder="Set the system prompt for the selected profile" style="min-height: 110px; resize: vertical;"></textarea>
+        </div>
+        <div class="setting-row">
           <label>Base URL</label>
           <input type="text" id="cfg-baseurl" placeholder="http://host:11434" />
         </div>
@@ -575,7 +635,11 @@
 
     <!-- Topbar -->
     <div class="topbar">
-      <div class="topbar-title" id="session-title">New Session</div>
+      <div class="topbar-title-group">
+        <div class="topbar-title" id="session-title">New Session</div>
+        <input class="topbar-title-input" id="session-title-input" type="text" maxlength="120" aria-label="Edit session title" />
+        <button class="topbar-edit-btn" id="session-title-edit-btn" type="button" aria-label="Rename session" title="Rename Session">✎</button>
+      </div>
       <div style="display:flex; align-items:center; gap:10px;">
         <select id="session-profile" style="background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 8px 12px; font-size: 12px;"></select>
         <div class="model-badge" id="model-badge">gemma4:e4b</div>

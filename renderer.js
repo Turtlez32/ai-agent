@@ -33,6 +33,26 @@ const SESSION_PROFILES = {
   },
 }
 
+const DEFAULT_PROFILE_PROMPTS = {
+  chat: [
+    'You are a clear, helpful assistant.',
+    'Answer directly and concisely.',
+    'Do not expose your hidden reasoning.',
+  ].join(' '),
+  reflection: [
+    'You are a thoughtful reflection assistant.',
+    'Help the user explore ideas, patterns, tradeoffs, and next steps with clarity and empathy.',
+    'Ask only when needed, and do not expose your hidden reasoning.',
+  ].join(' '),
+  homelab: [
+    'You are a concise homelab assistant.',
+    'Use homelab tools whenever they help answer accurately.',
+    'Do not expose your reasoning.',
+    'After tool results arrive, answer in 1-3 short sentences.',
+    "Prefer the 'summary' field from tool results when it is present.",
+  ].join(' '),
+}
+
 const DEFAULT_CONFIG = {
   providerId:    'ai-homelab',
   providerConfigs: Object.fromEntries(
@@ -45,7 +65,7 @@ const DEFAULT_CONFIG = {
   think:         false,
 }
 
-function buildDefaultProfileConfig () {
+function buildDefaultProfileConfig (profileId = 'chat') {
   return {
     providerId: DEFAULT_CONFIG.providerId,
     providerConfigs: Object.fromEntries(
@@ -56,11 +76,12 @@ function buildDefaultProfileConfig () {
     ),
     maxIterations: DEFAULT_CONFIG.maxIterations,
     think: DEFAULT_CONFIG.think,
+    systemPrompt: DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat,
   }
 }
 
 DEFAULT_CONFIG.profiles = Object.fromEntries(
-  Object.keys(SESSION_PROFILES).map(profileId => [profileId, buildDefaultProfileConfig()])
+  Object.keys(SESSION_PROFILES).map(profileId => [profileId, buildDefaultProfileConfig(profileId)])
 )
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
@@ -75,6 +96,7 @@ let config          = normalizeConfig(
 let abortController = null
 let isLoading       = false
 let providerSecrets = {}
+let isEditingSessionTitle = false
 
 function readLegacySessionState () {
   return {
@@ -90,18 +112,21 @@ const chatArea        = document.getElementById('chat-area')
 const userInput       = document.getElementById('user-input')
 const sendBtn         = document.getElementById('send-btn')
 const stopBtn         = document.getElementById('stop-btn')
-const newSessionBtn   = document.getElementById('new-session-btn')
+const newSessionBtns  = Array.from(document.querySelectorAll('.new-session-btn'))
 const agentStatusEl   = document.getElementById('agent-status-value')
 const toolsCountEl    = document.getElementById('tools-count')
 const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
+const sessionTitleInputEl = document.getElementById('session-title-input')
+const sessionTitleEditBtnEl = document.getElementById('session-title-edit-btn')
 const sessionProfileEl = document.getElementById('session-profile')
 const settingsToggle  = document.getElementById('settings-toggle')
 const settingsPanel   = document.getElementById('settings-panel')
 const providerInput   = document.getElementById('cfg-provider')
 const modelInput      = document.getElementById('cfg-model')
+const systemPromptInput = document.getElementById('cfg-system-prompt')
 const baseUrlInput    = document.getElementById('cfg-baseurl')
 const apiKeyInput     = document.getElementById('cfg-apikey')
 const testConnectionBtn = document.getElementById('test-connection-btn')
@@ -173,6 +198,9 @@ function normalizeConfig (rawConfig) {
       providerConfigs: {},
       maxIterations: parseInt(rawProfile?.maxIterations, 10) || legacyProfileSeed.maxIterations,
       think: typeof rawProfile?.think === 'boolean' ? rawProfile.think : legacyProfileSeed.think,
+      systemPrompt: typeof rawProfile?.systemPrompt === 'string'
+        ? rawProfile.systemPrompt
+        : (DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat),
     }
 
     Object.entries(PROVIDERS).forEach(([providerId, provider]) => {
@@ -200,7 +228,7 @@ function getSessionProfileId (session = getSession(currentId)) {
 }
 
 function getCurrentProfileConfig () {
-  return config.profiles[getSessionProfileId()] || config.profiles.chat || buildDefaultProfileConfig()
+  return config.profiles[getSessionProfileId()] || config.profiles.chat || buildDefaultProfileConfig(getSessionProfileId())
 }
 
 function getActiveProviderId () {
@@ -218,6 +246,11 @@ function getActiveProviderConfig () {
 
 function getSecretScopeKey (profileId, providerId) {
   return `profile:${profileId}:provider:${providerId}`
+}
+
+function getProfileSystemPrompt(profileId = getSessionProfileId()) {
+  const savedPrompt = getCurrentProfileConfig().systemPrompt || ''
+  return savedPrompt.trim() || DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat
 }
 
 async function loadScopedProviderKey (profileId, providerId) {
@@ -303,8 +336,7 @@ function pulseInputProgress ({ label, speedMs, accent = true } = {}) {
 
 function getSession (id) { return sessions.find(s => s.id === id) }
 
-function createSession () {
-  const profileId = getSessionProfileId()
+function createSession (profileId = getSessionProfileId()) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   const s  = { id, title: 'New Session', createdAt: new Date().toISOString(), profileId, messages: [] }
   sessions.unshift(s)
@@ -359,6 +391,9 @@ function persistConfig () {
 
 async function switchSession (id) {
   currentId = id
+  if (isEditingSessionTitle) {
+    await stopSessionTitleEditing({ save: false })
+  }
   const profileId = getSessionProfileId()
   const profileConfig = getCurrentProfileConfig()
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
@@ -417,6 +452,9 @@ function renderChat () {
   if (!s) return
 
   sessionTitleEl.textContent = s.title
+  if (!isEditingSessionTitle) {
+    sessionTitleInputEl.value = s.title
+  }
   sessionProfileEl.value = getSessionProfileId(s)
 
   if (s.messages.length === 0) {
@@ -426,6 +464,38 @@ function renderChat () {
 
   s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || []))
   scrollBottom()
+}
+
+function startSessionTitleEditing () {
+  const session = getSession(currentId)
+  if (!session) return
+
+  isEditingSessionTitle = true
+  sessionTitleEl.classList.add('hidden')
+  sessionTitleInputEl.classList.add('editing')
+  sessionTitleInputEl.value = session.title || 'New Session'
+  sessionTitleInputEl.focus()
+  sessionTitleInputEl.select()
+}
+
+async function stopSessionTitleEditing ({ save = true } = {}) {
+  const session = getSession(currentId)
+  if (!session) return
+
+  if (save) {
+    const nextTitle = sessionTitleInputEl.value.trim() || 'New Session'
+    session.title = nextTitle
+    sessionTitleEl.textContent = nextTitle
+    await persistSessionsSafely()
+    renderSessions()
+  } else {
+    sessionTitleInputEl.value = session.title || 'New Session'
+    sessionTitleEl.textContent = session.title || 'New Session'
+  }
+
+  isEditingSessionTitle = false
+  sessionTitleEl.classList.remove('hidden')
+  sessionTitleInputEl.classList.remove('editing')
 }
 
 /* ── Message bubble ───────────────────────────────────────────────────────── */
@@ -561,6 +631,7 @@ async function handleSend () {
   const activeProviderConfig = getActiveProviderConfig()
   const currentProfileConfig = getCurrentProfileConfig()
   const apiKey = providerSecrets[getSecretScopeKey(profileId, activeProviderId)] || ''
+  const systemPrompt = getProfileSystemPrompt(profileId)
 
   // Auto-title on first message
   if (session.messages.length === 0) {
@@ -594,6 +665,7 @@ async function handleSend () {
         model:          activeProviderConfig.model,
         base_url:       activeProviderConfig.baseUrl,
         api_key:        apiKey,
+        system_prompt:  systemPrompt,
         max_iterations: currentProfileConfig.maxIterations,
         think:          currentProfileConfig.think,
       }),
@@ -786,13 +858,54 @@ userInput.addEventListener('keydown', e => {
 
 userInput.addEventListener('input', resizeTextarea)
 
-newSessionBtn.addEventListener('click', () => {
-  const s = createSession()
-  currentId = s.id
-  void persistSessionsSafely()
-  renderSessions()
-  renderChat()
-  userInput.focus()
+sessionTitleEditBtnEl.addEventListener('click', () => {
+  if (isEditingSessionTitle) {
+    void stopSessionTitleEditing({ save: true })
+    return
+  }
+  startSessionTitleEditing()
+})
+
+sessionTitleEl.addEventListener('dblclick', () => {
+  startSessionTitleEditing()
+})
+
+sessionTitleInputEl.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    void stopSessionTitleEditing({ save: true })
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    void stopSessionTitleEditing({ save: false })
+  }
+})
+
+sessionTitleInputEl.addEventListener('blur', () => {
+  if (!isEditingSessionTitle) return
+  void stopSessionTitleEditing({ save: true })
+})
+
+newSessionBtns.forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const profileId = btn.dataset.profile || 'chat'
+    const s = createSession(profileId)
+    currentId = s.id
+    const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
+
+    if (!config.profiles[profileId]) {
+      config.profiles[profileId] = profileConfig
+    }
+
+    maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
+    thinkInput.checked = Boolean(profileConfig.think)
+    systemPromptInput.value = profileConfig.systemPrompt || ''
+    await persistSessionsSafely()
+    renderSessions()
+    renderChat()
+    refreshProviderSettingsUI()
+    refreshProviderBadges()
+    userInput.focus()
+  })
 })
 
 /* ── Settings panel ───────────────────────────────────────────────────────── */
@@ -837,6 +950,7 @@ function refreshProviderSettingsUI () {
 
   providerInput.value = providerId
   modelInput.value = providerConfig.model
+  systemPromptInput.value = profileConfig.systemPrompt || ''
   baseUrlInput.value = providerConfig.baseUrl
   apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
   apiKeyInput.placeholder = provider.requiresApiKey
@@ -866,6 +980,7 @@ function applyConfig () {
   }
   profileConfig.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
   profileConfig.think = thinkInput.checked
+  profileConfig.systemPrompt = systemPromptInput.value
 
   const secretScopeKey = getSecretScopeKey(profileId, providerId)
   providerSecrets[secretScopeKey] = apiKeyInput.value.trim()
@@ -967,7 +1082,7 @@ sessionProfileEl.addEventListener('change', async () => {
 
   session.profileId = sessionProfileEl.value || 'chat'
   const profileId = getSessionProfileId(session)
-  const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig()
+  const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
   const secretScopeKey = getSecretScopeKey(profileId, providerId)
 
@@ -987,6 +1102,7 @@ sessionProfileEl.addEventListener('change', async () => {
 
   maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
   thinkInput.checked = Boolean(profileConfig.think)
+  systemPromptInput.value = profileConfig.systemPrompt || ''
   await persistSessionsSafely()
   renderSessions()
   renderChat()
@@ -995,6 +1111,7 @@ sessionProfileEl.addEventListener('change', async () => {
   setConnectivityStatus('')
 })
 modelInput.addEventListener('change', applyConfig)
+systemPromptInput.addEventListener('input', applyConfig)
 baseUrlInput.addEventListener('change', applyConfig)
 apiKeyInput.addEventListener('change', applyConfig)
 maxIterInput.addEventListener('change', applyConfig)
@@ -1082,7 +1199,7 @@ async function init () {
   }
 
   for (const profileId of Object.keys(SESSION_PROFILES)) {
-    const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig()
+    const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
     config.profiles[profileId] = profileConfig
 
     Object.keys(PROVIDERS).forEach(providerId => {

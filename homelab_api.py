@@ -95,6 +95,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
+        system_message = str(payload.get("system_prompt") or "").strip() or None
 
         try:
             result = run_agent_with_trace(
@@ -104,6 +105,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 max_iterations=max_iterations,
                 think=think,
                 api_key=api_key,
+                system_message=system_message,
             )
         except Exception as exc:
             self._write_json(
@@ -139,6 +141,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
+        system_message = str(payload.get("system_prompt") or "").strip() or None
 
         self.send_response(200)
         self._send_sse_headers()
@@ -168,6 +171,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 max_iterations=max_iterations,
                 think=think,
                 api_key=api_key,
+                system_message=system_message,
                 on_content_delta=lambda delta: send_event("content.delta", {"delta": delta}),
                 on_progress_event=lambda event: send_event("model.progress", event),
                 on_tool_event=lambda event: send_event("tool.event", event),

@@ -223,12 +223,13 @@ def run_agent(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
     api_key: str | None = None,
+    system_message: str | None = None,
     on_tool_call: Any = None,
     on_model_event: Any = None,
     on_content_delta: Any = None,
 ) -> str:
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt()},
+        {"role": "system", "content": system_message or system_prompt()},
         {"role": "user", "content": user_message},
     ]
 
@@ -306,6 +307,7 @@ def run_agent_with_trace(
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
     think: bool = False,
     api_key: str | None = None,
+    system_message: str | None = None,
     on_content_delta: Any = None,
     on_progress_event: Any = None,
     on_tool_event: Any = None,
@@ -358,6 +360,7 @@ def run_agent_with_trace(
         max_iterations=max_iterations,
         think=think,
         api_key=api_key,
+        system_message=system_message,
         on_tool_call=capture_tool_call,
         on_model_event=capture_model_event,
         on_content_delta=on_content_delta,
@@ -366,6 +369,7 @@ def run_agent_with_trace(
     return {
         "ok": True,
         "prompt": user_message,
+        "system_prompt": system_message or system_prompt(),
         "model": model,
         "base_url": normalize_base_url(base_url),
         "answer": answer,
