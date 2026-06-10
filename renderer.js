@@ -21,6 +21,27 @@ const PROVIDERS = {
   },
 }
 
+const CHAT_PROFILES = {
+  general: {
+    label: 'General',
+    placeholder: 'Ask anything or just chat…',
+    welcomeTitle: 'General Chat',
+    welcomeText: 'Use this profile for normal conversation, quick questions, and general help without tool calls.',
+  },
+  reflection: {
+    label: 'Reflection',
+    placeholder: 'Start your daily reflection, then save it when you are ready…',
+    welcomeTitle: 'Daily Reflection',
+    welcomeText: 'Use this profile for a guided reflection conversation. The save tool is available when your final entry is ready.',
+  },
+  homelab: {
+    label: 'Homelab',
+    placeholder: 'Ask the agent to inspect, run, or reason about your homelab…',
+    welcomeTitle: 'Homelab Agent',
+    welcomeText: 'Connected to your homelab MCP agent. Ask it to run checks, inspect services, or perform tasks on your cluster.',
+  },
+}
+
 const DEFAULT_CONFIG = {
   providerId:    'ai-homelab',
   providerConfigs: Object.fromEntries(
@@ -32,6 +53,8 @@ const DEFAULT_CONFIG = {
   maxIterations: 8,
   think:         false,
 }
+
+const DEFAULT_SESSION_PROFILE = 'homelab'
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
 
@@ -67,6 +90,7 @@ const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
+const sessionProfileInput = document.getElementById('session-profile')
 const settingsToggle  = document.getElementById('settings-toggle')
 const settingsPanel   = document.getElementById('settings-panel')
 const providerInput   = document.getElementById('cfg-provider')
@@ -128,6 +152,29 @@ function getProviderDefinition (providerId = getActiveProviderId()) {
 
 function getActiveProviderConfig () {
   return config.providerConfigs[getActiveProviderId()] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+}
+
+function normalizeProfile (profile) {
+  const key = String(profile || DEFAULT_SESSION_PROFILE).trim().toLowerCase()
+  return CHAT_PROFILES[key] ? key : DEFAULT_SESSION_PROFILE
+}
+
+function getProfileDefinition (profile) {
+  return CHAT_PROFILES[normalizeProfile(profile)]
+}
+
+function getSessionProfile (session) {
+  return normalizeProfile(session?.profile)
+}
+
+function normalizeSession (session) {
+  return {
+    ...session,
+    title: typeof session?.title === 'string' && session.title ? session.title : 'New Session',
+    createdAt: typeof session?.createdAt === 'string' ? session.createdAt : new Date().toISOString(),
+    messages: Array.isArray(session?.messages) ? session.messages : [],
+    profile: getSessionProfile(session),
+  }
 }
 
 function renderInputProgress () {
@@ -206,7 +253,7 @@ function getSession (id) { return sessions.find(s => s.id === id) }
 
 function createSession () {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
-  const s  = { id, title: 'New Session', createdAt: new Date().toISOString(), messages: [] }
+  const s  = normalizeSession({ id, title: 'New Session', createdAt: new Date().toISOString(), messages: [], profile: DEFAULT_SESSION_PROFILE })
   sessions.unshift(s)
   return s
 }
@@ -277,7 +324,7 @@ function renderSessions () {
         <div class="history-item-title">${esc(s.title)}</div>
         <div class="history-item-meta">
           <span class="status-dot ${dot}"></span>
-          ${relativeDate(s.createdAt)}
+          ${esc(getProfileDefinition(s.profile).label)} · ${relativeDate(s.createdAt)}
         </div>
       </div>
       <button class="history-delete-btn" type="button" aria-label="Delete conversation" title="Delete conversation">×</button>`
@@ -298,14 +345,27 @@ function renderChat () {
   if (!s) return
 
   sessionTitleEl.textContent = s.title
+  sessionProfileInput.value = getSessionProfile(s)
+  userInput.placeholder = getProfileDefinition(s.profile).placeholder
+  void loadToolsCount()
 
   if (s.messages.length === 0) {
-    chatArea.appendChild(welcomeMsg.cloneNode(true))
+    chatArea.appendChild(buildWelcomeCard(getSessionProfile(s)))
     return
   }
 
   s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || []))
   scrollBottom()
+}
+
+function buildWelcomeCard (profile) {
+  const profileDef = getProfileDefinition(profile)
+  const card = welcomeMsg.cloneNode(true)
+  const title = card.querySelector('h2')
+  const body = card.querySelector('p')
+  if (title) title.textContent = profileDef.welcomeTitle
+  if (body) body.textContent = profileDef.welcomeText
+  return card
 }
 
 /* ── Message bubble ───────────────────────────────────────────────────────── */
@@ -439,6 +499,7 @@ async function handleSend () {
     currentId = s.id
   }
   const session = getSession(currentId)
+  const sessionProfile = getSessionProfile(session)
 
   // Auto-title on first message
   if (session.messages.length === 0) {
@@ -471,6 +532,7 @@ async function handleSend () {
         prompt,
         model:          activeProviderConfig.model,
         base_url:       activeProviderConfig.baseUrl,
+        profile:        sessionProfile,
         api_key:        apiKey,
         max_iterations: config.maxIterations,
         think:          config.think,
@@ -663,6 +725,9 @@ userInput.addEventListener('keydown', e => {
 })
 
 userInput.addEventListener('input', resizeTextarea)
+sessionProfileInput.addEventListener('change', () => {
+  void updateSessionProfile(sessionProfileInput.value)
+})
 
 newSessionBtn.addEventListener('click', () => {
   const s = createSession()
@@ -687,6 +752,17 @@ function populateProviderOptions () {
     option.value = id
     option.textContent = provider.name
     providerInput.appendChild(option)
+  })
+}
+
+function populateProfileOptions () {
+  sessionProfileInput.innerHTML = ''
+
+  Object.entries(CHAT_PROFILES).forEach(([id, profile]) => {
+    const option = document.createElement('option')
+    option.value = id
+    option.textContent = profile.label
+    sessionProfileInput.appendChild(option)
   })
 }
 
@@ -830,7 +906,7 @@ window.electronAPI.onBackendStatus(({ status }) => {
   if (status === 'online') {
     agentStatusEl.textContent  = '● Connected'
     agentStatusEl.className    = 'agent-status-value live'
-    loadToolsCount()
+    void loadToolsCount()
   } else if (status === 'connecting') {
     agentStatusEl.textContent  = '◌ Connecting…'
     agentStatusEl.className    = 'agent-status-value warn'
@@ -841,8 +917,10 @@ window.electronAPI.onBackendStatus(({ status }) => {
 })
 
 async function loadToolsCount () {
+  const session = getSession(currentId)
+  const profile = getSessionProfile(session)
   try {
-    const res  = await fetch(`${API_BASE}/tools`)
+    const res  = await fetch(`${API_BASE}/tools?profile=${encodeURIComponent(profile)}`)
     const data = await res.json()
     const n    = Array.isArray(data) ? data.length
                : (data.tools ? data.tools.length : '?')
@@ -874,6 +952,16 @@ function scrollBottom () {
   chatArea.scrollTop = chatArea.scrollHeight
 }
 
+async function updateSessionProfile (profile) {
+  const session = getSession(currentId)
+  if (!session) return
+
+  session.profile = normalizeProfile(profile)
+  await persistSessionsSafely()
+  renderSessions()
+  renderChat()
+}
+
 function resizeTextarea () {
   userInput.style.height = 'auto'
   userInput.style.height = Math.min(userInput.scrollHeight, 200) + 'px'
@@ -885,15 +973,16 @@ async function init () {
   const diskState = await window.electronAPI.loadSessions()
   const legacyState = readLegacySessionState()
 
-  sessions = Array.isArray(diskState?.sessions) ? diskState.sessions : []
+  sessions = Array.isArray(diskState?.sessions) ? diskState.sessions.map(normalizeSession) : []
   currentId = typeof diskState?.currentId === 'string' ? diskState.currentId : null
 
   if (sessions.length === 0 && legacyState.sessions.length > 0) {
-    sessions = legacyState.sessions
+    sessions = legacyState.sessions.map(normalizeSession)
     currentId = legacyState.currentId
   }
 
   populateProviderOptions()
+  populateProfileOptions()
   providerSecrets[config.providerId] = await window.electronAPI.loadProviderKey(config.providerId) || ''
 
   // Seed settings inputs from stored config
@@ -920,7 +1009,7 @@ init().catch(err => {
   console.error('Failed to initialize session storage', err)
 
   const legacyState = readLegacySessionState()
-  sessions = legacyState.sessions
+  sessions = legacyState.sessions.map(normalizeSession)
   currentId = legacyState.currentId
 
   if (sessions.length === 0) {
@@ -931,6 +1020,7 @@ init().catch(err => {
   }
 
   populateProviderOptions()
+  populateProfileOptions()
   maxIterInput.value  = config.maxIterations
   thinkInput.checked  = config.think
   refreshProviderSettingsUI()
