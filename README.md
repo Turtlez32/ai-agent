@@ -4,6 +4,7 @@ This workspace already has Python tools in:
 
 - `api_calling.py`
 - `cmd_calling.py`
+- `daily_reflection_tool.py`
 - `error_recovery.py`
 - `homelab_mcp_server.py`
 
@@ -60,6 +61,8 @@ Optional environment variables:
 ```bash
 export LM_STUDIO_BASE_URL="http://127.0.0.1:1234/v1"
 export LM_STUDIO_MODEL="gemma4"
+export DAILY_REFLECTION_WEBHOOK_URL="https://your-n8n-host/webhook/your-id"
+export DAILY_REFLECTION_TOKEN="your-shared-secret"
 ```
 
 Then you can run:
@@ -141,6 +144,7 @@ In LM Studio, open the Program sidebar and edit `mcp.json`, then reload MCPs.
 - `run_homelab_check`
 - `get_homelab_note`
 - `get_homelab_config_path`
+- `save_daily_reflection_entry`
 
 The `run_homelab_check` tool is intentionally allowlisted. The model can only run checks you define in `homelab_config.json`.
 
@@ -211,6 +215,16 @@ The Mac app includes named OpenAI-compatible backends for:
 - `Hermes Homelab` with default URL `http://hermes.turtleware.au:8642/v1` and default model `hermes-agent`
 
 Hermes uses bearer-token authentication, and its API key is stored through the Electron main process rather than renderer local storage.
+
+## Session profiles
+
+Each chat session can now keep its own profile:
+
+- `General` for normal conversation without tools
+- `Reflection` for guided reflection chat with `save_daily_reflection` available when the final entry is ready
+- `Homelab` for operational tool-calling with the homelab toolset
+
+The selected profile is stored with the session, so you can keep separate ongoing chats for each mode.
 \
 
 ## Build the desktop app

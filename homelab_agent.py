@@ -13,14 +13,15 @@ from homelab_mcp_server import (
     run_homelab_check,
 )
 from openai_chat_stream import stream_chat_completion
+from daily_reflection_tool import save_daily_reflection
 
 
 DEFAULT_BASE_URL = os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://ai.turtleware.au:11434/v1")
 DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
 DEFAULT_MAX_ITERATIONS = 8
+DEFAULT_PROFILE = "homelab"
 
-
-TOOL_SCHEMAS = [
+HOMELAB_TOOL_SCHEMAS = [
     {
         "type": "function",
         "function": {
@@ -93,13 +94,58 @@ TOOL_SCHEMAS = [
     },
 ]
 
+REFLECTION_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "save_daily_reflection",
+            "description": (
+                "Save a completed daily reflection JSON object to the configured n8n webhook. "
+                "Use this only when the journal entry is final."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "journal_json": {
+                        "type": "string",
+                        "description": "The final Daily Reflection JSON as a plain JSON string.",
+                    }
+                },
+                "required": ["journal_json"],
+            },
+        },
+    },
+]
 
-TOOL_FUNCTIONS = {
+
+HOMELAB_TOOL_FUNCTIONS = {
     "ping_homelab": ping_homelab,
     "list_homelab_checks": list_homelab_checks,
     "run_homelab_check": run_homelab_check,
     "get_homelab_note": get_homelab_note,
     "get_homelab_config_path": get_homelab_config_path,
+}
+
+REFLECTION_TOOL_FUNCTIONS = {
+    "save_daily_reflection": save_daily_reflection,
+}
+
+CHAT_PROFILES = {
+    "chat": {
+        "label": "Chat",
+        "tool_schemas": [],
+        "tool_functions": {},
+    },
+    "reflection": {
+        "label": "Reflection",
+        "tool_schemas": REFLECTION_TOOL_SCHEMAS,
+        "tool_functions": REFLECTION_TOOL_FUNCTIONS,
+    },
+    "homelab": {
+        "label": "Homelab",
+        "tool_schemas": HOMELAB_TOOL_SCHEMAS,
+        "tool_functions": HOMELAB_TOOL_FUNCTIONS,
+    },
 }
 
 
@@ -125,10 +171,49 @@ def http_json_request(
         return json.loads(response.read().decode("utf-8"))
 
 
-def system_prompt() -> str:
+def normalize_profile(profile: str | None) -> str:
+    key = str(profile or DEFAULT_PROFILE).strip().lower()
+    if key == "general":
+        key = "chat"
+    if key in CHAT_PROFILES:
+        return key
+    return DEFAULT_PROFILE
+
+
+def get_profile_config(profile: str | None) -> dict[str, Any]:
+    return CHAT_PROFILES[normalize_profile(profile)]
+
+
+def get_tool_schemas(profile: str | None) -> list[dict[str, Any]]:
+    return get_profile_config(profile)["tool_schemas"]
+
+
+def get_tool_functions(profile: str | None) -> dict[str, Any]:
+    return get_profile_config(profile)["tool_functions"]
+
+
+def system_prompt(profile: str | None) -> str:
+    normalized = normalize_profile(profile)
+    if normalized == "chat":
+        return (
+            "You are a friendly general assistant. "
+            "Respond naturally to normal conversation, greetings, and questions. "
+            "Do not claim to have used tools and do not invent tool outputs. "
+            "Keep answers concise and helpful."
+        )
+    if normalized == "reflection":
+        return (
+            "You are a thoughtful daily reflection guide. "
+            "Help the user work through their reflection conversationally and at a calm pace. "
+            "Do not use tools for ordinary conversation. "
+            "Only use the save_daily_reflection tool when the user has finished the reflection "
+            "and wants the final journal entry saved. "
+            "Do not expose your reasoning."
+        )
     return (
         "You are a concise homelab assistant. "
         "Use homelab tools whenever they help answer accurately. "
+        "For greetings, acknowledgements, and simple conversation, reply normally without tools. "
         "Do not expose your reasoning. "
         "After tool results arrive, answer in 1-3 short sentences. "
         "Prefer the 'summary' field from tool results when it is present."
@@ -174,10 +259,11 @@ def parse_tool_arguments(raw_arguments: Any) -> dict[str, Any]:
     raise ValueError(f"Unsupported argument payload: {type(raw_arguments).__name__}")
 
 
-def execute_tool_call(tool_call: dict[str, Any]) -> tuple[str, str]:
+def execute_tool_call(tool_call: dict[str, Any], profile: str | None = None) -> tuple[str, str]:
+    tool_functions = get_tool_functions(profile)
     function = tool_call.get("function", {})
     name = function.get("name", "")
-    if name not in TOOL_FUNCTIONS:
+    if name not in tool_functions:
         result = {
             "ok": False,
             "summary": f"Unknown tool '{name}'.",
@@ -188,7 +274,7 @@ def execute_tool_call(tool_call: dict[str, Any]) -> tuple[str, str]:
 
     try:
         arguments = parse_tool_arguments(function.get("arguments"))
-        output = TOOL_FUNCTIONS[name](**arguments)
+        output = tool_functions[name](**arguments)
         return name, json.dumps(output)
     except json.JSONDecodeError as exc:
         result = {
@@ -213,7 +299,11 @@ def format_tool_display_name(tool_name: str) -> str:
 
 
 def list_tools() -> list[dict[str, Any]]:
-    return TOOL_SCHEMAS
+    return get_tool_schemas(DEFAULT_PROFILE)
+
+
+def list_tools_for_profile(profile: str | None = None) -> list[dict[str, Any]]:
+    return get_tool_schemas(profile)
 
 
 def run_agent(
@@ -221,6 +311,7 @@ def run_agent(
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    profile: str = DEFAULT_PROFILE,
     think: bool = False,
     api_key: str | None = None,
     system_message: str | None = None,
@@ -228,8 +319,10 @@ def run_agent(
     on_model_event: Any = None,
     on_content_delta: Any = None,
 ) -> str:
+    normalized_profile = normalize_profile(profile)
+    tool_schemas = get_tool_schemas(normalized_profile)
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_message or system_prompt()},
+        {"role": "system", "content": system_message or system_prompt(normalized_profile)},
         {"role": "user", "content": user_message},
     ]
 
@@ -253,11 +346,12 @@ def run_agent(
         payload = {
             "model": model,
             "messages": messages,
-            "tools": TOOL_SCHEMAS,
-            "tool_choice": "auto",
             "stream": True,
             "think": think,
         }
+        if tool_schemas:
+            payload["tools"] = tool_schemas
+            payload["tool_choice"] = "auto"
 
         response = api_chat_completion(base_url, payload, api_key=api_key, on_event=forward_model_event)
         choice = (response.get("choices") or [{}])[0]
@@ -274,7 +368,7 @@ def run_agent(
             )
 
             for tool_call in tool_calls:
-                tool_name, tool_result = execute_tool_call(tool_call)
+                tool_name, tool_result = execute_tool_call(tool_call, profile=normalized_profile)
                 if on_tool_call:
                     on_tool_call(tool_name, tool_result)
                 messages.append(
@@ -305,6 +399,7 @@ def run_agent_with_trace(
     model: str = DEFAULT_MODEL,
     base_url: str = DEFAULT_BASE_URL,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
+    profile: str = DEFAULT_PROFILE,
     think: bool = False,
     api_key: str | None = None,
     system_message: str | None = None,
@@ -358,6 +453,7 @@ def run_agent_with_trace(
         model=model,
         base_url=base_url,
         max_iterations=max_iterations,
+        profile=profile,
         think=think,
         api_key=api_key,
         system_message=system_message,
@@ -369,8 +465,9 @@ def run_agent_with_trace(
     return {
         "ok": True,
         "prompt": user_message,
-        "system_prompt": system_message or system_prompt(),
+        "system_prompt": system_message or system_prompt(profile),
         "model": model,
+        "profile": normalize_profile(profile),
         "base_url": normalize_base_url(base_url),
         "answer": answer,
         "tool_events": tool_events,
