@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from daily_reflection_tool import save_daily_reflection
 
 
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("homelab_config.json")
@@ -370,6 +371,12 @@ def get_homelab_config_path() -> dict[str, Any]:
         summary="Loaded active homelab config path.",
         data={"path": path},
     )
+
+
+@mcp.tool()
+def save_daily_reflection_entry(journal_json: str) -> dict[str, Any]:
+    """Save a completed daily reflection JSON object to the configured n8n webhook."""
+    return save_daily_reflection(journal_json)
 
 
 @mcp.resource("homelab://checks")
