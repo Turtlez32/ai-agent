@@ -11,7 +11,7 @@ from openai_chat_stream import stream_chat_completion
 
 DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL", "http://127.0.0.1:1234/v1")
 DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL", "gemma4")
-DEFAULT_MODULES = ["api_calling", "cmd_calling", "error_recovery"]
+DEFAULT_MODULES = ["api_calling", "cmd_calling", "error_recovery", "daily_reflection_tool"]
 DEFAULT_MAX_ITERATIONS = 8
 
 
@@ -136,6 +136,8 @@ def dispatch_tool_call(tool_call, tool_functions):
 
     try:
         result = tool_functions[function_name](**arguments)
+        if isinstance(result, (dict, list)):
+            return "ok", json.dumps(result)
         return "ok", str(result)
     except TypeError as exc:
         return "error", f"Bad arguments for '{function_name}': {exc}"

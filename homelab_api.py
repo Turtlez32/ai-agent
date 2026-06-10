@@ -2,13 +2,16 @@ import argparse
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from homelab_agent import (
     DEFAULT_BASE_URL,
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MODEL,
+    DEFAULT_PROFILE,
     fetch_models,
-    list_tools,
+    list_tools_for_profile,
+    normalize_profile,
     normalize_base_url,
     run_agent_with_trace,
 )
@@ -33,7 +36,9 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
-        if self.path == "/health":
+        parsed = urlparse(self.path)
+
+        if parsed.path == "/health":
             self._write_json(
                 200,
                 {
@@ -44,9 +49,11 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             )
             return
 
-        if self.path == "/tools":
+        if parsed.path == "/tools":
+            query = parse_qs(parsed.query)
+            profile = normalize_profile((query.get("profile") or [DEFAULT_PROFILE])[0])
             tools = []
-            for tool in list_tools():
+            for tool in list_tools_for_profile(profile):
                 function = tool["function"]
                 tools.append(
                     {
@@ -55,7 +62,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                         "parameters": function["parameters"],
                     }
                 )
-            self._write_json(200, {"ok": True, "tools": tools})
+            self._write_json(200, {"ok": True, "profile": profile, "tools": tools})
             return
 
         self._write_json(404, {"ok": False, "error": {"message": "Not found"}})
@@ -93,6 +100,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         model = str(payload.get("model") or DEFAULT_MODEL)
         base_url = str(payload.get("base_url") or DEFAULT_BASE_URL)
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
+        profile = normalize_profile(payload.get("profile") or DEFAULT_PROFILE)
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
 
@@ -102,6 +110,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 model=model,
                 base_url=base_url,
                 max_iterations=max_iterations,
+                profile=profile,
                 think=think,
                 api_key=api_key,
             )
@@ -137,6 +146,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         model = str(payload.get("model") or DEFAULT_MODEL)
         base_url = str(payload.get("base_url") or DEFAULT_BASE_URL)
         max_iterations = int(payload.get("max_iterations") or DEFAULT_MAX_ITERATIONS)
+        profile = normalize_profile(payload.get("profile") or DEFAULT_PROFILE)
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
 
@@ -166,6 +176,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 model=model,
                 base_url=base_url,
                 max_iterations=max_iterations,
+                profile=profile,
                 think=think,
                 api_key=api_key,
                 on_content_delta=lambda delta: send_event("content.delta", {"delta": delta}),
