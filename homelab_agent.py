@@ -131,8 +131,8 @@ REFLECTION_TOOL_FUNCTIONS = {
 }
 
 CHAT_PROFILES = {
-    "general": {
-        "label": "General",
+    "chat": {
+        "label": "Chat",
         "tool_schemas": [],
         "tool_functions": {},
     },
@@ -173,6 +173,8 @@ def http_json_request(
 
 def normalize_profile(profile: str | None) -> str:
     key = str(profile or DEFAULT_PROFILE).strip().lower()
+    if key == "general":
+        key = "chat"
     if key in CHAT_PROFILES:
         return key
     return DEFAULT_PROFILE
@@ -192,7 +194,7 @@ def get_tool_functions(profile: str | None) -> dict[str, Any]:
 
 def system_prompt(profile: str | None) -> str:
     normalized = normalize_profile(profile)
-    if normalized == "general":
+    if normalized == "chat":
         return (
             "You are a friendly general assistant. "
             "Respond naturally to normal conversation, greetings, and questions. "
@@ -312,6 +314,7 @@ def run_agent(
     profile: str = DEFAULT_PROFILE,
     think: bool = False,
     api_key: str | None = None,
+    system_message: str | None = None,
     on_tool_call: Any = None,
     on_model_event: Any = None,
     on_content_delta: Any = None,
@@ -319,7 +322,7 @@ def run_agent(
     normalized_profile = normalize_profile(profile)
     tool_schemas = get_tool_schemas(normalized_profile)
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt(normalized_profile)},
+        {"role": "system", "content": system_message or system_prompt(normalized_profile)},
         {"role": "user", "content": user_message},
     ]
 
@@ -399,6 +402,7 @@ def run_agent_with_trace(
     profile: str = DEFAULT_PROFILE,
     think: bool = False,
     api_key: str | None = None,
+    system_message: str | None = None,
     on_content_delta: Any = None,
     on_progress_event: Any = None,
     on_tool_event: Any = None,
@@ -452,6 +456,7 @@ def run_agent_with_trace(
         profile=profile,
         think=think,
         api_key=api_key,
+        system_message=system_message,
         on_tool_call=capture_tool_call,
         on_model_event=capture_model_event,
         on_content_delta=on_content_delta,
@@ -460,6 +465,7 @@ def run_agent_with_trace(
     return {
         "ok": True,
         "prompt": user_message,
+        "system_prompt": system_message or system_prompt(profile),
         "model": model,
         "profile": normalize_profile(profile),
         "base_url": normalize_base_url(base_url),
