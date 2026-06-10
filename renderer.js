@@ -21,6 +21,18 @@ const PROVIDERS = {
   },
 }
 
+const SESSION_PROFILES = {
+  chat: {
+    name: 'Chat',
+  },
+  reflection: {
+    name: 'Reflection',
+  },
+  homelab: {
+    name: 'Homelab',
+  },
+}
+
 const DEFAULT_CONFIG = {
   providerId:    'ai-homelab',
   providerConfigs: Object.fromEntries(
@@ -32,6 +44,24 @@ const DEFAULT_CONFIG = {
   maxIterations: 8,
   think:         false,
 }
+
+function buildDefaultProfileConfig () {
+  return {
+    providerId: DEFAULT_CONFIG.providerId,
+    providerConfigs: Object.fromEntries(
+      Object.entries(PROVIDERS).map(([id, provider]) => [
+        id,
+        { baseUrl: provider.baseUrl, model: provider.model },
+      ])
+    ),
+    maxIterations: DEFAULT_CONFIG.maxIterations,
+    think: DEFAULT_CONFIG.think,
+  }
+}
+
+DEFAULT_CONFIG.profiles = Object.fromEntries(
+  Object.keys(SESSION_PROFILES).map(profileId => [profileId, buildDefaultProfileConfig()])
+)
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
 
@@ -67,6 +97,7 @@ const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
+const sessionProfileEl = document.getElementById('session-profile')
 const settingsToggle  = document.getElementById('settings-toggle')
 const settingsPanel   = document.getElementById('settings-panel')
 const providerInput   = document.getElementById('cfg-provider')
@@ -93,11 +124,31 @@ const inputProgressState = {
 }
 
 function normalizeConfig (rawConfig) {
-  const nextConfig = {
-    providerId: rawConfig?.providerId || DEFAULT_CONFIG.providerId,
+  const legacyProviderId = rawConfig?.providerId || DEFAULT_CONFIG.providerId
+  const legacyProfileSeed = {
+    providerId: legacyProviderId,
     providerConfigs: {},
     maxIterations: parseInt(rawConfig?.maxIterations, 10) || DEFAULT_CONFIG.maxIterations,
     think: Boolean(rawConfig?.think),
+  }
+
+  Object.entries(PROVIDERS).forEach(([id, provider]) => {
+    const legacyBaseUrl = rawConfig?.baseUrl
+    const legacyModel = rawConfig?.model
+    const rawProviderConfig = rawConfig?.providerConfigs?.[id] || {}
+
+    legacyProfileSeed.providerConfigs[id] = {
+      baseUrl: rawProviderConfig.baseUrl || (id === legacyProviderId && legacyBaseUrl) || provider.baseUrl,
+      model: rawProviderConfig.model || (id === legacyProviderId && legacyModel) || provider.model,
+    }
+  })
+
+  const nextConfig = {
+    providerId: legacyProviderId,
+    providerConfigs: {},
+    maxIterations: legacyProfileSeed.maxIterations,
+    think: legacyProfileSeed.think,
+    profiles: {},
   }
 
   Object.entries(PROVIDERS).forEach(([id, provider]) => {
@@ -115,11 +166,45 @@ function normalizeConfig (rawConfig) {
     nextConfig.providerId = DEFAULT_CONFIG.providerId
   }
 
+  Object.keys(SESSION_PROFILES).forEach(profileId => {
+    const rawProfile = rawConfig?.profiles?.[profileId] || legacyProfileSeed
+    const normalizedProfile = {
+      providerId: rawProfile?.providerId || legacyProfileSeed.providerId,
+      providerConfigs: {},
+      maxIterations: parseInt(rawProfile?.maxIterations, 10) || legacyProfileSeed.maxIterations,
+      think: typeof rawProfile?.think === 'boolean' ? rawProfile.think : legacyProfileSeed.think,
+    }
+
+    Object.entries(PROVIDERS).forEach(([providerId, provider]) => {
+      const rawProviderConfig = rawProfile?.providerConfigs?.[providerId] || {}
+      const legacyProviderConfig = legacyProfileSeed.providerConfigs[providerId]
+
+      normalizedProfile.providerConfigs[providerId] = {
+        baseUrl: rawProviderConfig.baseUrl || legacyProviderConfig.baseUrl || provider.baseUrl,
+        model: rawProviderConfig.model || legacyProviderConfig.model || provider.model,
+      }
+    })
+
+    if (!PROVIDERS[normalizedProfile.providerId]) {
+      normalizedProfile.providerId = legacyProfileSeed.providerId
+    }
+
+    nextConfig.profiles[profileId] = normalizedProfile
+  })
+
   return nextConfig
 }
 
+function getSessionProfileId (session = getSession(currentId)) {
+  return SESSION_PROFILES[session?.profileId] ? session.profileId : 'chat'
+}
+
+function getCurrentProfileConfig () {
+  return config.profiles[getSessionProfileId()] || config.profiles.chat || buildDefaultProfileConfig()
+}
+
 function getActiveProviderId () {
-  return config.providerId
+  return getCurrentProfileConfig().providerId
 }
 
 function getProviderDefinition (providerId = getActiveProviderId()) {
@@ -127,7 +212,21 @@ function getProviderDefinition (providerId = getActiveProviderId()) {
 }
 
 function getActiveProviderConfig () {
-  return config.providerConfigs[getActiveProviderId()] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+  const profileConfig = getCurrentProfileConfig()
+  return profileConfig.providerConfigs[getActiveProviderId()] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+}
+
+function getSecretScopeKey (profileId, providerId) {
+  return `profile:${profileId}:provider:${providerId}`
+}
+
+async function loadScopedProviderKey (profileId, providerId) {
+  const scopedKey = getSecretScopeKey(profileId, providerId)
+  const scopedValue = await window.electronAPI.loadProviderKey(scopedKey)
+  if (scopedValue) return scopedValue
+
+  // Migrate older installs that stored one key per provider before profiles existed.
+  return window.electronAPI.loadProviderKey(providerId)
 }
 
 function renderInputProgress () {
@@ -205,8 +304,9 @@ function pulseInputProgress ({ label, speedMs, accent = true } = {}) {
 function getSession (id) { return sessions.find(s => s.id === id) }
 
 function createSession () {
+  const profileId = getSessionProfileId()
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
-  const s  = { id, title: 'New Session', createdAt: new Date().toISOString(), messages: [] }
+  const s  = { id, title: 'New Session', createdAt: new Date().toISOString(), profileId, messages: [] }
   sessions.unshift(s)
   return s
 }
@@ -259,7 +359,26 @@ function persistConfig () {
 
 async function switchSession (id) {
   currentId = id
+  const profileId = getSessionProfileId()
+  const profileConfig = getCurrentProfileConfig()
+  const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
+
+  if (!Object.prototype.hasOwnProperty.call(providerSecrets, secretScopeKey)) {
+    try {
+      providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
+    } catch (err) {
+      console.error('Failed to load provider API key', err)
+      providerSecrets[secretScopeKey] = ''
+      setConnectivityStatus(err.message, 'err')
+    }
+  }
+
   await persistSessionsSafely()
+  maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
+  thinkInput.checked = Boolean(profileConfig.think)
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
   renderSessions()
   renderChat()
 }
@@ -277,7 +396,7 @@ function renderSessions () {
         <div class="history-item-title">${esc(s.title)}</div>
         <div class="history-item-meta">
           <span class="status-dot ${dot}"></span>
-          ${relativeDate(s.createdAt)}
+          ${esc(SESSION_PROFILES[getSessionProfileId(s)]?.name || 'Chat')} · ${relativeDate(s.createdAt)}
         </div>
       </div>
       <button class="history-delete-btn" type="button" aria-label="Delete conversation" title="Delete conversation">×</button>`
@@ -298,6 +417,7 @@ function renderChat () {
   if (!s) return
 
   sessionTitleEl.textContent = s.title
+  sessionProfileEl.value = getSessionProfileId(s)
 
   if (s.messages.length === 0) {
     chatArea.appendChild(welcomeMsg.cloneNode(true))
@@ -429,9 +549,6 @@ async function handleSend () {
   const prompt = userInput.value.trim()
   if (!prompt || isLoading) return
   const startedAt = Date.now()
-  const activeProviderId = getActiveProviderId()
-  const activeProviderConfig = getActiveProviderConfig()
-  const apiKey = providerSecrets[activeProviderId] || ''
 
   // Ensure active session
   if (!currentId || !getSession(currentId)) {
@@ -439,6 +556,11 @@ async function handleSend () {
     currentId = s.id
   }
   const session = getSession(currentId)
+  const profileId = getSessionProfileId(session)
+  const activeProviderId = getActiveProviderId()
+  const activeProviderConfig = getActiveProviderConfig()
+  const currentProfileConfig = getCurrentProfileConfig()
+  const apiKey = providerSecrets[getSecretScopeKey(profileId, activeProviderId)] || ''
 
   // Auto-title on first message
   if (session.messages.length === 0) {
@@ -472,8 +594,8 @@ async function handleSend () {
         model:          activeProviderConfig.model,
         base_url:       activeProviderConfig.baseUrl,
         api_key:        apiKey,
-        max_iterations: config.maxIterations,
-        think:          config.think,
+        max_iterations: currentProfileConfig.maxIterations,
+        think:          currentProfileConfig.think,
       }),
       signal: abortController.signal,
     })
@@ -690,20 +812,33 @@ function populateProviderOptions () {
   })
 }
 
+function populateProfileOptions () {
+  sessionProfileEl.innerHTML = ''
+
+  Object.entries(SESSION_PROFILES).forEach(([id, profile]) => {
+    const option = document.createElement('option')
+    option.value = id
+    option.textContent = profile.name
+    sessionProfileEl.appendChild(option)
+  })
+}
+
 function setConnectivityStatus (message = '', status = '') {
   testConnectionStatusEl.textContent = message
   testConnectionStatusEl.className = `settings-note${status ? ` ${status}` : ''}`
 }
 
 function refreshProviderSettingsUI () {
-  const providerId = getActiveProviderId()
+  const profileId = getSessionProfileId()
+  const profileConfig = getCurrentProfileConfig()
+  const providerId = profileConfig.providerId
   const provider = getProviderDefinition(providerId)
-  const providerConfig = getActiveProviderConfig()
+  const providerConfig = profileConfig.providerConfigs[providerId] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
 
   providerInput.value = providerId
   modelInput.value = providerConfig.model
   baseUrlInput.value = providerConfig.baseUrl
-  apiKeyInput.value = providerSecrets[providerId] || ''
+  apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
   apiKeyInput.placeholder = provider.requiresApiKey
     ? 'Required for this provider'
     : 'Optional unless required by provider'
@@ -719,19 +854,22 @@ function refreshProviderBadges () {
 }
 
 function applyConfig () {
+  const profileId = getSessionProfileId()
+  const profileConfig = getCurrentProfileConfig()
   const providerId = providerInput.value || DEFAULT_CONFIG.providerId
   const providerDefaults = getProviderDefinition(providerId)
 
-  config.providerId = providerId
-  config.providerConfigs[providerId] = {
+  profileConfig.providerId = providerId
+  profileConfig.providerConfigs[providerId] = {
     model: modelInput.value.trim() || providerDefaults.model,
     baseUrl: baseUrlInput.value.trim() || providerDefaults.baseUrl,
   }
-  config.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
-  config.think         = thinkInput.checked
+  profileConfig.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
+  profileConfig.think = thinkInput.checked
 
-  providerSecrets[providerId] = apiKeyInput.value.trim()
-  void window.electronAPI.saveProviderKey(providerId, providerSecrets[providerId]).catch(err => {
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
+  providerSecrets[secretScopeKey] = apiKeyInput.value.trim()
+  void window.electronAPI.saveProviderKey(secretScopeKey, providerSecrets[secretScopeKey]).catch(err => {
     console.error('Failed to save provider API key', err)
     setConnectivityStatus(err.message, 'err')
   })
@@ -741,34 +879,38 @@ function applyConfig () {
 }
 
 async function handleProviderChange () {
-  const previousProviderId = config.providerId
+  const profileId = getSessionProfileId()
+  const profileConfig = getCurrentProfileConfig()
+  const previousProviderId = profileConfig.providerId
   const previousDefaults = getProviderDefinition(previousProviderId)
 
-  config.providerConfigs[previousProviderId] = {
+  profileConfig.providerConfigs[previousProviderId] = {
     model: modelInput.value.trim() || previousDefaults.model,
     baseUrl: baseUrlInput.value.trim() || previousDefaults.baseUrl,
   }
-  config.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
-  config.think = thinkInput.checked
-  providerSecrets[previousProviderId] = apiKeyInput.value.trim()
-  void window.electronAPI.saveProviderKey(previousProviderId, providerSecrets[previousProviderId]).catch(err => {
+  profileConfig.maxIterations = parseInt(maxIterInput.value, 10) || DEFAULT_CONFIG.maxIterations
+  profileConfig.think = thinkInput.checked
+  const previousSecretScopeKey = getSecretScopeKey(profileId, previousProviderId)
+  providerSecrets[previousSecretScopeKey] = apiKeyInput.value.trim()
+  void window.electronAPI.saveProviderKey(previousSecretScopeKey, providerSecrets[previousSecretScopeKey]).catch(err => {
     console.error('Failed to save provider API key', err)
     setConnectivityStatus(err.message, 'err')
   })
 
   const nextProviderId = providerInput.value || DEFAULT_CONFIG.providerId
+  const nextSecretScopeKey = getSecretScopeKey(profileId, nextProviderId)
 
-  if (!Object.prototype.hasOwnProperty.call(providerSecrets, nextProviderId)) {
+  if (!Object.prototype.hasOwnProperty.call(providerSecrets, nextSecretScopeKey)) {
     try {
-      providerSecrets[nextProviderId] = await window.electronAPI.loadProviderKey(nextProviderId) || ''
+      providerSecrets[nextSecretScopeKey] = await loadScopedProviderKey(profileId, nextProviderId) || ''
     } catch (err) {
       console.error('Failed to load provider API key', err)
-      providerSecrets[nextProviderId] = ''
+      providerSecrets[nextSecretScopeKey] = ''
       setConnectivityStatus(err.message, 'err')
     }
   }
 
-  config.providerId = nextProviderId
+  profileConfig.providerId = nextProviderId
   refreshProviderSettingsUI()
   refreshProviderBadges()
   persistConfig()
@@ -778,11 +920,13 @@ async function handleProviderChange () {
 async function testConnection () {
   applyConfig()
 
+  const profileId = getSessionProfileId()
   const providerId = getActiveProviderId()
   const providerConfig = getActiveProviderConfig()
   const provider = getProviderDefinition(providerId)
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
 
-  if (provider.requiresApiKey && !providerSecrets[providerId]) {
+  if (provider.requiresApiKey && !providerSecrets[secretScopeKey]) {
     setConnectivityStatus('API key required', 'err')
     return
   }
@@ -796,7 +940,7 @@ async function testConnection () {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         base_url: providerConfig.baseUrl,
-        api_key: providerSecrets[providerId] || '',
+        api_key: providerSecrets[secretScopeKey] || '',
       }),
     })
     const data = await res.json()
@@ -817,6 +961,39 @@ async function testConnection () {
 }
 
 providerInput.addEventListener('change', handleProviderChange)
+sessionProfileEl.addEventListener('change', async () => {
+  const session = getSession(currentId)
+  if (!session) return
+
+  session.profileId = sessionProfileEl.value || 'chat'
+  const profileId = getSessionProfileId(session)
+  const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig()
+  const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
+
+  if (!config.profiles[profileId]) {
+    config.profiles[profileId] = profileConfig
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(providerSecrets, secretScopeKey)) {
+    try {
+      providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
+    } catch (err) {
+      console.error('Failed to load provider API key', err)
+      providerSecrets[secretScopeKey] = ''
+      setConnectivityStatus(err.message, 'err')
+    }
+  }
+
+  maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
+  thinkInput.checked = Boolean(profileConfig.think)
+  await persistSessionsSafely()
+  renderSessions()
+  renderChat()
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
+  setConnectivityStatus('')
+})
 modelInput.addEventListener('change', applyConfig)
 baseUrlInput.addEventListener('change', applyConfig)
 apiKeyInput.addEventListener('change', applyConfig)
@@ -894,13 +1071,7 @@ async function init () {
   }
 
   populateProviderOptions()
-  providerSecrets[config.providerId] = await window.electronAPI.loadProviderKey(config.providerId) || ''
-
-  // Seed settings inputs from stored config
-  maxIterInput.value  = config.maxIterations
-  thinkInput.checked  = config.think
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
+  populateProfileOptions()
 
   // Ensure there is at least one session
   if (sessions.length === 0) {
@@ -909,6 +1080,28 @@ async function init () {
   } else if (!currentId || !getSession(currentId)) {
     currentId = sessions[0].id
   }
+
+  for (const profileId of Object.keys(SESSION_PROFILES)) {
+    const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig()
+    config.profiles[profileId] = profileConfig
+
+    Object.keys(PROVIDERS).forEach(providerId => {
+      profileConfig.providerConfigs[providerId] = profileConfig.providerConfigs[providerId] || {
+        baseUrl: PROVIDERS[providerId].baseUrl,
+        model: PROVIDERS[providerId].model,
+      }
+    })
+
+    const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
+    const secretScopeKey = getSecretScopeKey(profileId, providerId)
+    providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
+  }
+
+  const currentProfileConfig = getCurrentProfileConfig()
+  maxIterInput.value = currentProfileConfig.maxIterations
+  thinkInput.checked = currentProfileConfig.think
+  refreshProviderSettingsUI()
+  refreshProviderBadges()
 
   await persistSessions()
   renderSessions()
@@ -931,8 +1124,10 @@ init().catch(err => {
   }
 
   populateProviderOptions()
-  maxIterInput.value  = config.maxIterations
-  thinkInput.checked  = config.think
+  populateProfileOptions()
+  const currentProfileConfig = getCurrentProfileConfig()
+  maxIterInput.value = currentProfileConfig.maxIterations
+  thinkInput.checked = currentProfileConfig.think
   refreshProviderSettingsUI()
   refreshProviderBadges()
 

@@ -576,7 +576,10 @@
     <!-- Topbar -->
     <div class="topbar">
       <div class="topbar-title" id="session-title">New Session</div>
-      <div class="model-badge" id="model-badge">gemma4:e4b</div>
+      <div style="display:flex; align-items:center; gap:10px;">
+        <select id="session-profile" style="background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 8px 12px; font-size: 12px;"></select>
+        <div class="model-badge" id="model-badge">gemma4:e4b</div>
+      </div>
     </div>
 
     <!-- Chat area -->
