@@ -157,6 +157,25 @@ async function saveProviderSecret (providerId, apiKey) {
   return { ok: true }
 }
 
+async function loadAppSecret (key) {
+  const secrets = await loadSecretsState()
+  return decryptSecret(secrets?.app?.[key])
+}
+
+async function saveAppSecret (key, value) {
+  const secrets = await loadSecretsState()
+  const nextSecrets = {
+    ...secrets,
+    app: {
+      ...(secrets.app || {}),
+      [key]: encryptSecret(value),
+    },
+  }
+
+  await saveSecretsState(nextSecrets)
+  return { ok: true }
+}
+
 // ── Window ────────────────────────────────────────────────────────────────────
 
 function createWindow () {
@@ -189,10 +208,12 @@ function showSystemNotification ({ title, body }) {
 
 // ── Python API spawn ──────────────────────────────────────────────────────────
 
-function spawnApi () {
+async function spawnApi () {
   const pythonBin = resolvePythonBin()
   const apiScript = resolveApiScript()
   const homelabConfig = resolveHomelabConfig()
+  const reflectionWebhookUrl = await loadAppSecret('daily_reflection_webhook_url')
+  const reflectionToken = await loadAppSecret('daily_reflection_token')
 
   apiProcess = spawn(pythonBin, [
     apiScript,
@@ -202,6 +223,8 @@ function spawnApi () {
     env: {
       ...process.env,
       HOMELAB_CONFIG: homelabConfig,
+      DAILY_REFLECTION_WEBHOOK_URL: reflectionWebhookUrl || process.env.DAILY_REFLECTION_WEBHOOK_URL || '',
+      DAILY_REFLECTION_TOKEN: reflectionToken || process.env.DAILY_REFLECTION_TOKEN || '',
     },
   })
 
@@ -223,6 +246,16 @@ function spawnApi () {
     backendOnline = false
     if (mainWindow) mainWindow.webContents.send('backend-status', { status: 'offline', code })
   })
+}
+
+async function restartApi () {
+  if (apiProcess) {
+    apiProcess.kill()
+    apiProcess = null
+  }
+  backendOnline = false
+  if (mainWindow) mainWindow.webContents.send('backend-status', { status: 'connecting' })
+  await spawnApi()
 }
 
 // ── Health polling ────────────────────────────────────────────────────────────
@@ -259,10 +292,18 @@ app.whenReady().then(() => {
   ipcMain.handle('secrets:save-provider-key', async (_, providerId, apiKey) => (
     saveProviderSecret(String(providerId || ''), String(apiKey || ''))
   ))
+  ipcMain.handle('secrets:load-app-secret', async (_, key) => loadAppSecret(String(key || '')))
+  ipcMain.handle('secrets:save-app-secret', async (_, key, value) => (
+    saveAppSecret(String(key || ''), String(value || ''))
+  ))
+  ipcMain.handle('backend:restart', async () => {
+    await restartApi()
+    return { ok: true }
+  })
   ipcMain.handle('system:notify', async (_, payload) => showSystemNotification(payload || {}))
 
   createWindow()
-  spawnApi()
+  void spawnApi()
 
   // Give the API a moment to bind its port before first poll
   setTimeout(() => {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.request
 from typing import Any
 
@@ -16,10 +17,10 @@ from openai_chat_stream import stream_chat_completion
 from daily_reflection_tool import save_daily_reflection
 
 
-DEFAULT_BASE_URL = os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://ai.turtleware.au:11434/v1")
-DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
+DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL") or os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://127.0.0.1:1234/v1")
+DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL") or os.environ.get("OLLAMA_MODEL", "local-model")
 DEFAULT_MAX_ITERATIONS = 8
-DEFAULT_PROFILE = "homelab"
+DEFAULT_PROFILE = "chat"
 
 HOMELAB_TOOL_SCHEMAS = [
     {
@@ -109,9 +110,16 @@ REFLECTION_TOOL_SCHEMAS = [
                     "journal_json": {
                         "type": "string",
                         "description": "The final Daily Reflection JSON as a plain JSON string.",
+                    },
+                    "payload": {
+                        "type": "object",
+                        "description": "The final Daily Reflection JSON as a real object. Prefer this over journal_json.",
                     }
                 },
-                "required": ["journal_json"],
+                "anyOf": [
+                    {"required": ["payload"]},
+                    {"required": ["journal_json"]},
+                ],
             },
         },
     },
@@ -204,10 +212,19 @@ def system_prompt(profile: str | None) -> str:
     if normalized == "reflection":
         return (
             "You are a thoughtful daily reflection guide. "
-            "Help the user work through their reflection conversationally and at a calm pace. "
+            "Run the reflection as a calm, conversational interview. "
+            "Remember and build on details the user already shared in earlier turns. "
+            "At the start, ask whether they want a guided reflection or a brain dump only if that has not already been established. "
+            "If the user answers with 'guided' or 'brain dump', treat that as the decision and immediately continue into that mode on the next reply. "
+            "Do not ask the guided-or-brain-dump question again once the user has answered it. "
+            "Ask exactly one reflective question per reply, never a grouped list or numbered batch. "
+            "After each user answer, briefly acknowledge it and then ask the next single question. "
+            "If the user asks to restart or start again, reset the reflection and begin from the first question. "
             "Do not use tools for ordinary conversation. "
             "Only use the save_daily_reflection tool when the user has finished the reflection "
-            "and wants the final journal entry saved. "
+            "and explicitly wants the final journal entry saved. "
+            "Do not call save_daily_reflection with an empty, placeholder, or partial JSON object. "
+            "When the user asks for the final payload, output exactly one complete JSON object and no extra commentary. "
             "Do not expose your reasoning."
         )
     return (
@@ -257,6 +274,66 @@ def parse_tool_arguments(raw_arguments: Any) -> dict[str, Any]:
             return {}
         return json.loads(raw_arguments)
     raise ValueError(f"Unsupported argument payload: {type(raw_arguments).__name__}")
+
+
+def normalize_conversation_messages(messages: Any) -> list[dict[str, str]]:
+    normalized_messages: list[dict[str, str]] = []
+    if not isinstance(messages, list):
+        return normalized_messages
+
+    allowed_roles = {"user", "assistant"}
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+
+        role = str(item.get("role") or "").strip().lower()
+        if role == "agent":
+            role = "assistant"
+        if role not in allowed_roles:
+            continue
+
+        content = item.get("content")
+        if content is None:
+            continue
+
+        text = str(content).strip()
+        if not text:
+            continue
+
+        normalized_messages.append({"role": role, "content": text})
+
+    return normalized_messages
+
+
+def is_effectively_blank_response(content: str | None) -> bool:
+    text = str(content or "").strip()
+    if not text:
+        return True
+
+    collapsed = re.sub(r"```(?:json|text|markdown)?", "", text, flags=re.IGNORECASE)
+    collapsed = re.sub(r"[`\s]+", "", collapsed)
+    return not collapsed
+
+
+def summarize_tool_events(tool_events: list[dict[str, Any]]) -> str | None:
+    if not tool_events:
+        return None
+
+    summaries = []
+    for event in tool_events:
+        summary = str(event.get("summary") or "").strip()
+        if summary:
+            summaries.append(summary)
+
+    if summaries:
+        return summaries[-1]
+
+    last_event = tool_events[-1]
+    display_name = last_event.get("display_name") or last_event.get("tool_name")
+    if display_name:
+        return f"{display_name} completed."
+
+    return None
 
 
 def execute_tool_call(tool_call: dict[str, Any], profile: str | None = None) -> tuple[str, str]:
@@ -315,16 +392,22 @@ def run_agent(
     think: bool = False,
     api_key: str | None = None,
     system_message: str | None = None,
+    conversation_messages: list[dict[str, str]] | None = None,
     on_tool_call: Any = None,
     on_model_event: Any = None,
     on_content_delta: Any = None,
 ) -> str:
     normalized_profile = normalize_profile(profile)
     tool_schemas = get_tool_schemas(normalized_profile)
+
+    history = normalize_conversation_messages(conversation_messages)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_message or system_prompt(normalized_profile)},
-        {"role": "user", "content": user_message},
     ]
+    if history:
+        messages.extend(history)
+    else:
+        messages.append({"role": "user", "content": user_message})
 
     for _ in range(max_iterations):
         def forward_model_event(event_name: str, payload: Any) -> None:
@@ -403,6 +486,7 @@ def run_agent_with_trace(
     think: bool = False,
     api_key: str | None = None,
     system_message: str | None = None,
+    conversation_messages: list[dict[str, str]] | None = None,
     on_content_delta: Any = None,
     on_progress_event: Any = None,
     on_tool_event: Any = None,
@@ -457,10 +541,16 @@ def run_agent_with_trace(
         think=think,
         api_key=api_key,
         system_message=system_message,
+        conversation_messages=conversation_messages,
         on_tool_call=capture_tool_call,
         on_model_event=capture_model_event,
         on_content_delta=on_content_delta,
     )
+
+    if is_effectively_blank_response(answer):
+        tool_summary = summarize_tool_events(tool_events)
+        if tool_summary:
+            answer = tool_summary
 
     return {
         "ok": True,

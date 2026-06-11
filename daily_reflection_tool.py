@@ -8,8 +8,6 @@ import urllib.request
 from typing import Any
 
 
-DEFAULT_WEBHOOK_URL = os.environ.get("DAILY_REFLECTION_WEBHOOK_URL", "").strip()
-DEFAULT_JOURNAL_TOKEN = os.environ.get("DAILY_REFLECTION_TOKEN", "").strip()
 REQUEST_TIMEOUT_SECONDS = 20
 
 
@@ -58,10 +56,20 @@ def _clean_json_string(value: str) -> str:
     return text
 
 
-def save_daily_reflection(journal_json: str) -> dict[str, Any]:
+def _validate_reflection_payload(payload: Any) -> tuple[bool, str]:
+    if payload is None:
+        return False, "Reflection payload must be a JSON object, not null."
+    if not isinstance(payload, dict):
+        return False, "Reflection payload must be a JSON object."
+    if not payload:
+        return False, "Reflection payload must not be an empty JSON object."
+    return True, ""
+
+
+def save_daily_reflection(journal_json: Any = None, payload: Any = None) -> dict[str, Any]:
     """Send a completed daily reflection JSON object to the configured n8n webhook."""
-    webhook_url = DEFAULT_WEBHOOK_URL
-    journal_token = DEFAULT_JOURNAL_TOKEN
+    webhook_url = os.environ.get("DAILY_REFLECTION_WEBHOOK_URL", "").strip()
+    journal_token = os.environ.get("DAILY_REFLECTION_TOKEN", "").strip()
 
     if not webhook_url:
         return error_response(
@@ -77,15 +85,32 @@ def save_daily_reflection(journal_json: str) -> dict[str, Any]:
             message="Set DAILY_REFLECTION_TOKEN before using save_daily_reflection.",
         )
 
-    cleaned_json = _clean_json_string(journal_json)
+    if isinstance(payload, dict):
+        reflection_payload = payload
+        cleaned_json = json.dumps(payload)
+    elif isinstance(journal_json, dict):
+        reflection_payload = journal_json
+        cleaned_json = json.dumps(journal_json)
+    else:
+        cleaned_json = _clean_json_string(journal_json)
+        try:
+            reflection_payload = json.loads(cleaned_json)
+        except Exception as exc:
+            return error_response(
+                summary="Daily reflection was not saved because journal_json was invalid JSON.",
+                error_type="invalid_json",
+                message=str(exc),
+                data={
+                    "received_preview": cleaned_json[:500],
+                },
+            )
 
-    try:
-        payload = json.loads(cleaned_json)
-    except Exception as exc:
+    is_valid_payload, validation_error = _validate_reflection_payload(reflection_payload)
+    if not is_valid_payload:
         return error_response(
-            summary="Daily reflection was not saved because journal_json was invalid JSON.",
-            error_type="invalid_json",
-            message=str(exc),
+            summary="Daily reflection was not saved because journal_json was blank or incomplete.",
+            error_type="invalid_payload",
+            message=validation_error,
             data={
                 "received_preview": cleaned_json[:500],
             },
@@ -93,7 +118,7 @@ def save_daily_reflection(journal_json: str) -> dict[str, Any]:
 
     request = urllib.request.Request(
         webhook_url,
-        data=json.dumps(payload).encode("utf-8"),
+        data=json.dumps(reflection_payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "X-Journal-Token": journal_token,
@@ -153,9 +178,19 @@ available_tools = [
                             "The final Daily Reflection JSON as a plain JSON string. "
                             "Do not wrap it in Markdown fences."
                         )
+                    },
+                    "payload": {
+                        "type": "object",
+                        "description": (
+                            "The final Daily Reflection JSON as a real object. "
+                            "Prefer this over journal_json when possible."
+                        )
                     }
                 },
-                "required": ["journal_json"],
+                "anyOf": [
+                    {"required": ["payload"]},
+                    {"required": ["journal_json"]},
+                ],
             },
         },
     }
