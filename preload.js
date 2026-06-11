@@ -7,5 +7,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveSessions:    (state) => ipcRenderer.invoke('storage:save-sessions', state),
   loadProviderKey: (providerId) => ipcRenderer.invoke('secrets:load-provider-key', providerId),
   saveProviderKey: (providerId, apiKey) => ipcRenderer.invoke('secrets:save-provider-key', providerId, apiKey),
+  loadAppSecret:   (key) => ipcRenderer.invoke('secrets:load-app-secret', key),
+  saveAppSecret:   (key, value) => ipcRenderer.invoke('secrets:save-app-secret', key, value),
+  restartBackend:  () => ipcRenderer.invoke('backend:restart'),
   notify:          (payload) => ipcRenderer.invoke('system:notify', payload),
 })

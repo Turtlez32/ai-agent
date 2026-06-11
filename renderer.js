@@ -7,6 +7,12 @@ const API_BASE = 'http://127.0.0.1:8765'
 marked.use({ breaks: true, gfm: true })
 
 const PROVIDERS = {
+  'lm-studio-local': {
+    name: 'LM Studio Local',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    model: 'local-model',
+    requiresApiKey: false,
+  },
   'ai-homelab': {
     name: 'AI Homelab',
     baseUrl: 'http://ai.turtleware.au:11434',
@@ -32,7 +38,7 @@ const SESSION_PROFILES = {
     name: 'Reflection',
     placeholder: 'Start your daily reflection, then save it when you are ready…',
     welcomeTitle: 'Daily Reflection',
-    welcomeText: 'Use this profile for a guided reflection conversation. The save tool is available when your final entry is ready.',
+    welcomeText: 'Use this profile for a guided reflection conversation. The model should ask one question at a time and you can restart whenever you like.',
   },
   homelab: {
     name: 'Homelab',
@@ -50,7 +56,18 @@ const DEFAULT_PROFILE_PROMPTS = {
   ].join(' '),
   reflection: [
     'You are a thoughtful reflection assistant.',
-    'Help the user explore ideas, patterns, tradeoffs, and next steps with clarity and empathy.',
+    'Run the reflection as a calm, conversational interview.',
+    'Remember and build on what the user already shared earlier in the conversation.',
+    'At the start, ask whether they want a guided reflection or a brain dump only if that has not already been established.',
+    'If the user answers with "guided" or "brain dump", treat that as the decision and immediately continue into that mode on the next reply.',
+    'Do not ask the guided-or-brain-dump question again once the user has answered it.',
+    'Ask exactly one question per reply, never a grouped list or numbered batch, unless the user explicitly asks for a full list.',
+    'After each user answer, briefly acknowledge it and then ask the next single question.',
+    'If the user asks to restart or start again, reset the reflection and begin from the first question.',
+    'When producing the final reflection payload, output exactly one complete JSON object and no extra commentary.',
+    'The final JSON payload must include these exact keys: "Name", "AI Summary", "Mood", "Energy Level", "Productivity", "Overall Rating", "Stress Level", "Sleep Quality", "Tags", "Private", "Captured By Agent", "Sleep Duration Hours", "Fitbit Sleep Score".',
+    'Use a concise but useful string for "AI Summary".',
+    'Do not save or submit a reflection unless the user explicitly asks to save the final entry.',
     'Ask only when needed, and do not expose your hidden reasoning.',
   ].join(' '),
   homelab: [
@@ -63,7 +80,7 @@ const DEFAULT_PROFILE_PROMPTS = {
 }
 
 const DEFAULT_CONFIG = {
-  providerId:    'ai-homelab',
+  providerId:    'lm-studio-local',
   providerConfigs: Object.fromEntries(
     Object.entries(PROVIDERS).map(([id, provider]) => [
       id,
@@ -93,9 +110,237 @@ DEFAULT_CONFIG.profiles = Object.fromEntries(
   Object.keys(SESSION_PROFILES).map(profileId => [profileId, buildDefaultProfileConfig(profileId)])
 )
 
-const DEFAULT_SESSION_PROFILE = 'homelab'
+const DEFAULT_SESSION_PROFILE = 'chat'
+const LEGACY_REFLECTION_PROMPTS = [
+  [
+    'You are a thoughtful reflection assistant.',
+    'Help the user explore ideas, patterns, tradeoffs, and next steps with clarity and empathy.',
+    'Remember and build on what the user already shared earlier in the conversation.',
+    'Do not save or submit a reflection unless the user explicitly asks to save the final entry.',
+    'Ask only when needed, and do not expose your hidden reasoning.',
+  ].join(' '),
+]
+const LEGACY_REMOTE_PROVIDER_ID = 'ai-homelab'
+const LOCAL_LM_STUDIO_PROVIDER_ID = 'lm-studio-local'
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
+const REFLECTION_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+})
+const REFLECTION_STEPS = [
+  { key: 'Main Events', question: 'What were the main events of the day? You can list one or a few.', type: 'list' },
+  { key: 'Wins', question: 'What felt like a win today?', type: 'list' },
+  { key: 'Difficulties and Frustrations', question: 'What felt difficult, frustrating, or heavy today?', type: 'list' },
+  { key: 'Mood', question: 'How would you rate your mood today? Choose one: Excellent, Great, Good, Okay, Challenging.', type: 'choice', options: ['Excellent', 'Great', 'Good', 'Okay', 'Challenging'] },
+  { key: 'Energy Level', question: 'How was your energy level? Choose one: High, Medium, Low.', type: 'choice', options: ['High', 'Medium', 'Low'] },
+  { key: 'Productivity', question: 'How productive did the day feel? Choose one: Very High, High, Medium, Low, Very Low.', type: 'choice', options: ['Very High', 'High', 'Medium', 'Low', 'Very Low'] },
+  { key: 'Overall Rating', question: 'What overall rating fits the day? Choose one: ⭐⭐⭐⭐⭐ Excellent, ⭐⭐⭐⭐ Great, ⭐⭐⭐ Good, ⭐⭐ Fair, ⭐ Challenging.', type: 'choice', options: ['⭐⭐⭐⭐⭐ Excellent', '⭐⭐⭐⭐ Great', '⭐⭐⭐ Good', '⭐⭐ Fair', '⭐ Challenging'] },
+  { key: 'Sleep Quality', question: 'How was your sleep quality? Choose one: Excellent, Good, Okay, Poor, Very Poor.', type: 'choice', options: ['Excellent', 'Good', 'Okay', 'Poor', 'Very Poor'] },
+  { key: 'Sleep Duration', question: 'How long did you sleep? Examples: 8h 28m, 7:30, or 8.5.', type: 'text' },
+  { key: 'Fitbit Sleep Score', question: 'What was your Fitbit sleep score? You can enter a number or say skip.', type: 'number', optional: true },
+  { key: 'Stress Level', question: 'How was your stress level? Choose one: Low, Medium, High, Very High.', type: 'choice', options: ['Low', 'Medium', 'High', 'Very High'] },
+  { key: 'Health Notes', question: 'Any health notes worth capturing?', type: 'list', optional: true },
+  { key: 'Work Notes', question: 'Any work notes you want to keep?', type: 'list', optional: true },
+  { key: 'Gratitude', question: 'What are you grateful for today?', type: 'list', optional: true },
+  { key: "Tomorrow's Focus", question: 'What do you want tomorrow\'s focus to be?', type: 'list', optional: true },
+  { key: 'Follow-Up Items', question: 'Any follow-up items to capture?', type: 'list', optional: true },
+  { key: 'People Noted', question: 'Any people you want to note from today?', type: 'list', optional: true },
+]
+
+function toApiMessageRole (role) {
+  if (role === 'agent') return 'assistant'
+  return role
+}
+
+function buildApiConversationMessages (session) {
+  if (!Array.isArray(session?.messages)) return []
+
+  return session.messages
+    .filter(message => ['user', 'agent', 'assistant'].includes(message?.role))
+    .map(message => ({
+      role: toApiMessageRole(message.role),
+      content: String(message.content || '').trim(),
+    }))
+    .filter(message => message.content)
+}
+
+function formatReflectionDate (date = new Date()) {
+  return REFLECTION_DATE_FORMATTER.format(date)
+}
+
+function normalizeReflectionListAnswer (value) {
+  const text = String(value || '').trim()
+  if (!text || /^(skip|none|nothing|n\/a)$/i.test(text)) return []
+  if (text.includes('\n')) return text.split('\n').map(item => item.replace(/^[-*]\s*/, '').trim()).filter(Boolean)
+  if (text.includes(';')) return text.split(';').map(item => item.trim()).filter(Boolean)
+  if (text.includes(',')) return text.split(',').map(item => item.trim()).filter(Boolean)
+  return [text]
+}
+
+function normalizeReflectionChoiceAnswer (value, options = []) {
+  const text = String(value || '').trim().toLowerCase()
+  if (!text) return null
+  return options.find(option => option.toLowerCase() === text) || null
+}
+
+function normalizeReflectionNumberAnswer (value) {
+  const text = String(value || '').trim()
+  if (!text || /^(skip|none|n\/a)$/i.test(text)) return null
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : Number.NaN
+}
+
+function parseReflectionSleepDurationHours (value) {
+  const text = String(value || '').trim().toLowerCase()
+  if (!text) return null
+
+  const hhMmMatch = text.match(/^(\d{1,2}):(\d{1,2})$/)
+  if (hhMmMatch) {
+    const hours = Number(hhMmMatch[1])
+    const minutes = Number(hhMmMatch[2])
+    return Number((hours + (minutes / 60)).toFixed(2))
+  }
+
+  const hoursMatch = text.match(/(\d+(?:\.\d+)?)\s*h/)
+  const minutesMatch = text.match(/(\d+(?:\.\d+)?)\s*m/)
+  if (hoursMatch || minutesMatch) {
+    const hours = hoursMatch ? Number(hoursMatch[1]) : 0
+    const minutes = minutesMatch ? Number(minutesMatch[1]) : 0
+    return Number((hours + (minutes / 60)).toFixed(2))
+  }
+
+  const parsed = Number(text)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function buildReflectionSummary (answers) {
+  const mainEvent = Array.isArray(answers['Main Events']) ? answers['Main Events'][0] : null
+  const descriptors = [
+    answers.Mood ? `${answers.Mood.toLowerCase()} mood` : null,
+    answers.Productivity ? `${answers.Productivity.toLowerCase()} productivity` : null,
+    answers['Stress Level'] ? `${answers['Stress Level'].toLowerCase()} stress` : null,
+  ].filter(Boolean)
+
+  if (!mainEvent && descriptors.length === 0) {
+    return 'Daily reflection captured by AgentDesk.'
+  }
+
+  const lead = mainEvent ? `Main event: ${mainEvent}.` : 'Daily reflection summary.'
+  const tail = descriptors.length ? ` ${descriptors.join(', ')}.` : ''
+  return `${lead}${tail}`.trim()
+}
+
+function buildReflectionPayload (answers) {
+  const date = answers.Date || formatReflectionDate()
+  const sleepDuration = answers['Sleep Duration'] || ''
+  return {
+    Name: `Daily Reflection - ${date}`,
+    Date: date,
+    'Main Events': answers['Main Events'] || [],
+    Wins: answers.Wins || [],
+    'Difficulties and Frustrations': answers['Difficulties and Frustrations'] || [],
+    Mood: answers.Mood || '',
+    'Energy Level': answers['Energy Level'] || '',
+    Productivity: answers.Productivity || '',
+    'Overall Rating': answers['Overall Rating'] || '',
+    'Sleep Quality': answers['Sleep Quality'] || '',
+    'Sleep Duration': sleepDuration,
+    'Sleep Duration Hours': parseReflectionSleepDurationHours(sleepDuration),
+    'Fitbit Sleep Score': answers['Fitbit Sleep Score'] ?? '',
+    'Stress Level': answers['Stress Level'] || '',
+    'Health Notes': answers['Health Notes'] || [],
+    'Work Notes': answers['Work Notes'] || [],
+    Gratitude: answers.Gratitude || [],
+    "Tomorrow's Focus": answers["Tomorrow's Focus"] || [],
+    'Follow-Up Items': answers['Follow-Up Items'] || [],
+    'People Noted': answers['People Noted'] || [],
+    Tags: [],
+    Private: false,
+    'Captured By Agent': true,
+    'AI Summary': buildReflectionSummary(answers),
+  }
+}
+
+function ensureReflectionState (session) {
+  if (session.reflectionState && typeof session.reflectionState === 'object') return session.reflectionState
+  session.reflectionState = {
+    started: false,
+    completed: false,
+    stepIndex: 0,
+    answers: { Date: formatReflectionDate() },
+  }
+  return session.reflectionState
+}
+
+function resetReflectionSessionState (session) {
+  session.reflectionState = {
+    started: false,
+    completed: false,
+    stepIndex: 0,
+    answers: { Date: formatReflectionDate() },
+  }
+  session.reflectionDraft = null
+}
+
+function getCurrentReflectionStep (session) {
+  const state = ensureReflectionState(session)
+  return REFLECTION_STEPS[state.stepIndex] || null
+}
+
+function parseReflectionControlCommand (prompt) {
+  const normalized = String(prompt || '').trim().toLowerCase()
+  if (!normalized) return null
+
+  if (['restart', 'restart reflection', 'start again', 'start over', 'reset'].includes(normalized)) {
+    return 'restart'
+  }
+  if (['cancel', 'cancel reflection', 'stop reflection', 'stop'].includes(normalized)) {
+    return 'cancel'
+  }
+  if (['show payload', 'show draft', 'show json', 'show the payload'].includes(normalized)) {
+    return 'show_payload'
+  }
+  if (['where are we', 'status', 'current question', 'repeat question'].includes(normalized)) {
+    return 'repeat'
+  }
+  return null
+}
+
+function parseReflectionAnswer (step, prompt) {
+  const text = String(prompt || '').trim()
+
+  if (step.type === 'list') {
+    const value = normalizeReflectionListAnswer(text)
+    if (!value.length && !step.optional) {
+      return { ok: false, message: 'Please share at least one item so I can capture it properly.' }
+    }
+    return { ok: true, value }
+  }
+
+  if (step.type === 'choice') {
+    const value = normalizeReflectionChoiceAnswer(text, step.options)
+    if (!value) {
+      return { ok: false, message: `Please choose one of: ${step.options.join(', ')}.` }
+    }
+    return { ok: true, value }
+  }
+
+  if (step.type === 'number') {
+    const value = normalizeReflectionNumberAnswer(text)
+    if (Number.isNaN(value)) {
+      return { ok: false, message: 'Please enter a number, or say skip if you want to leave it blank.' }
+    }
+    return { ok: true, value }
+  }
+
+  if (!text && !step.optional) {
+    return { ok: false, message: 'Please give me a bit more so I can capture that answer.' }
+  }
+
+  return { ok: true, value: text }
+}
 
 /* ── State ────────────────────────────────────────────────────────────────── */
 
@@ -108,6 +353,16 @@ let abortController = null
 let isLoading       = false
 let providerSecrets = {}
 let isEditingSessionTitle = false
+let appSecrets = {
+  reflectionWebhookUrl: '',
+  reflectionToken: '',
+}
+let reflectionConfirmState = {
+  open: false,
+  saving: false,
+  sessionId: null,
+  payload: '',
+}
 
 function readLegacySessionState () {
   return {
@@ -140,6 +395,8 @@ const modelInput      = document.getElementById('cfg-model')
 const systemPromptInput = document.getElementById('cfg-system-prompt')
 const baseUrlInput    = document.getElementById('cfg-baseurl')
 const apiKeyInput     = document.getElementById('cfg-apikey')
+const reflectionWebhookUrlInput = document.getElementById('cfg-reflection-webhook-url')
+const reflectionTokenInput = document.getElementById('cfg-reflection-token')
 const testConnectionBtn = document.getElementById('test-connection-btn')
 const testConnectionStatusEl = document.getElementById('test-connection-status')
 const thinkInput      = document.getElementById('cfg-think')
@@ -148,6 +405,12 @@ const welcomeMsg      = document.getElementById('welcome-msg')
 const inputProgressEl = document.getElementById('input-progress')
 const inputProgressLabelEl = document.getElementById('input-progress-label')
 const inputProgressBoxes = Array.from(document.querySelectorAll('.input-progress-box'))
+const confirmModalBackdropEl = document.getElementById('confirm-modal-backdrop')
+const confirmModalBodyEl = document.getElementById('confirm-modal-body')
+const confirmModalPreviewEl = document.getElementById('confirm-modal-preview')
+const confirmModalStatusEl = document.getElementById('confirm-modal-status')
+const confirmModalCancelEl = document.getElementById('confirm-modal-cancel')
+const confirmModalConfirmEl = document.getElementById('confirm-modal-confirm')
 
 const inputProgressState = {
   timerId: null,
@@ -204,14 +467,17 @@ function normalizeConfig (rawConfig) {
 
   Object.keys(SESSION_PROFILES).forEach(profileId => {
     const rawProfile = rawConfig?.profiles?.[profileId] || legacyProfileSeed
+    const rawSystemPrompt = typeof rawProfile?.systemPrompt === 'string'
+      ? rawProfile.systemPrompt
+      : (DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat)
     const normalizedProfile = {
       providerId: rawProfile?.providerId || legacyProfileSeed.providerId,
       providerConfigs: {},
       maxIterations: parseInt(rawProfile?.maxIterations, 10) || legacyProfileSeed.maxIterations,
       think: typeof rawProfile?.think === 'boolean' ? rawProfile.think : legacyProfileSeed.think,
-      systemPrompt: typeof rawProfile?.systemPrompt === 'string'
-        ? rawProfile.systemPrompt
-        : (DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat),
+      systemPrompt: profileId === 'reflection' && LEGACY_REFLECTION_PROMPTS.includes(rawSystemPrompt)
+        ? DEFAULT_PROFILE_PROMPTS.reflection
+        : rawSystemPrompt,
     }
 
     Object.entries(PROVIDERS).forEach(([providerId, provider]) => {
@@ -231,7 +497,32 @@ function normalizeConfig (rawConfig) {
     nextConfig.profiles[profileId] = normalizedProfile
   })
 
+  migrateLegacyProviderDefaults(nextConfig)
+
   return nextConfig
+}
+
+function migrateLegacyProviderDefaults (nextConfig) {
+  const legacyProvider = PROVIDERS[LEGACY_REMOTE_PROVIDER_ID]
+  if (!legacyProvider) return
+
+  if (
+    nextConfig.providerId === LEGACY_REMOTE_PROVIDER_ID &&
+    nextConfig.providerConfigs?.[LEGACY_REMOTE_PROVIDER_ID]?.baseUrl === legacyProvider.baseUrl &&
+    nextConfig.providerConfigs?.[LEGACY_REMOTE_PROVIDER_ID]?.model === legacyProvider.model
+  ) {
+    nextConfig.providerId = LOCAL_LM_STUDIO_PROVIDER_ID
+  }
+
+  Object.values(nextConfig.profiles || {}).forEach(profileConfig => {
+    if (
+      profileConfig?.providerId === LEGACY_REMOTE_PROVIDER_ID &&
+      profileConfig.providerConfigs?.[LEGACY_REMOTE_PROVIDER_ID]?.baseUrl === legacyProvider.baseUrl &&
+      profileConfig.providerConfigs?.[LEGACY_REMOTE_PROVIDER_ID]?.model === legacyProvider.model
+    ) {
+      profileConfig.providerId = LOCAL_LM_STUDIO_PROVIDER_ID
+    }
+  })
 }
 
 function normalizeSessionProfile (profile) {
@@ -265,9 +556,46 @@ function getSecretScopeKey (profileId, providerId) {
   return `profile:${profileId}:provider:${providerId}`
 }
 
-function getProfileSystemPrompt(profileId = getSessionProfileId()) {
-  const savedPrompt = getCurrentProfileConfig().systemPrompt || ''
-  return savedPrompt.trim() || DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat
+function normalizeReflectionMode (mode) {
+  const value = String(mode || '').trim().toLowerCase()
+  if (['guided', 'guided reflection'].includes(value)) return 'guided'
+  if (['brain dump', 'brain-dump', 'braindump'].includes(value)) return 'brain_dump'
+  return null
+}
+
+function inferReflectionModeFromPrompt (prompt) {
+  const normalized = String(prompt || '').trim().toLowerCase()
+  if (!normalized) return null
+  if (['guided', 'guided reflection'].includes(normalized)) return 'guided'
+  if (['brain dump', 'brain-dump', 'braindump'].includes(normalized)) return 'brain_dump'
+  return null
+}
+
+function isReflectionRestartPrompt (prompt) {
+  const normalized = String(prompt || '').trim().toLowerCase()
+  return ['restart', 'restart reflection', 'start again', 'start over', 'reset', 'new reflection'].includes(normalized)
+}
+
+function getProfileSystemPrompt (sessionOrProfile = getSession(currentId) || getSessionProfileId()) {
+  const profileId = typeof sessionOrProfile === 'string'
+    ? normalizeSessionProfile(sessionOrProfile)
+    : getSessionProfileId(sessionOrProfile)
+  const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
+  const savedPrompt = profileConfig.systemPrompt || ''
+  let prompt = savedPrompt.trim() || DEFAULT_PROFILE_PROMPTS[profileId] || DEFAULT_PROFILE_PROMPTS.chat
+
+  if (profileId !== 'reflection' || typeof sessionOrProfile === 'string') {
+    return prompt
+  }
+
+  const reflectionMode = normalizeReflectionMode(sessionOrProfile?.reflectionContext?.mode)
+  if (reflectionMode === 'guided') {
+    prompt += ' The user has already chosen guided reflection for this session. Do not ask whether they want guided or brain dump again. Continue directly with the next guided question.'
+  } else if (reflectionMode === 'brain_dump') {
+    prompt += ' The user has already chosen brain dump mode for this session. Do not ask whether they want guided or brain dump again. Invite them to continue their brain dump naturally.'
+  }
+
+  return prompt
 }
 
 async function loadScopedProviderKey (profileId, providerId) {
@@ -286,11 +614,176 @@ function normalizeSession (session) {
     createdAt: typeof session?.createdAt === 'string' ? session.createdAt : new Date().toISOString(),
     messages: Array.isArray(session?.messages) ? session.messages : [],
     profileId: normalizeSessionProfile(session?.profileId || session?.profile),
+    reflectionDraft: session?.reflectionDraft && typeof session.reflectionDraft === 'object'
+      ? {
+          payload: typeof session.reflectionDraft.payload === 'string' ? session.reflectionDraft.payload : '',
+          status: typeof session.reflectionDraft.status === 'string' ? session.reflectionDraft.status : 'pending',
+        }
+      : null,
+    reflectionState: session?.reflectionState && typeof session.reflectionState === 'object'
+      ? {
+          started: Boolean(session.reflectionState.started),
+          completed: Boolean(session.reflectionState.completed),
+          stepIndex: Number.isInteger(session.reflectionState.stepIndex) ? session.reflectionState.stepIndex : 0,
+          answers: session.reflectionState.answers && typeof session.reflectionState.answers === 'object'
+            ? { ...session.reflectionState.answers }
+            : { Date: formatReflectionDate() },
+        }
+      : null,
+    reflectionContext: session?.reflectionContext && typeof session.reflectionContext === 'object'
+      ? {
+          mode: normalizeReflectionMode(session.reflectionContext.mode),
+        }
+      : { mode: null },
   }
 }
 
 function getProfileDefinition (profile) {
   return SESSION_PROFILES[normalizeSessionProfile(profile)]
+}
+
+function extractJsonObjectFromText (content) {
+  const text = String(content || '').trim()
+  if (!text) return null
+
+  const startIndexes = []
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '{') startIndexes.push(index)
+  }
+
+  for (const start of startIndexes) {
+    for (let end = text.length - 1; end > start; end -= 1) {
+      if (text[end] !== '}') continue
+      const candidate = text.slice(start, end + 1).trim()
+      try {
+        const parsed = JSON.parse(candidate)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          return candidate
+        }
+      } catch {}
+    }
+  }
+
+  return null
+}
+
+function setConfirmModalStatus (message = '', status = '') {
+  confirmModalStatusEl.textContent = message
+  confirmModalStatusEl.className = `confirm-modal-status${status ? ` ${status}` : ''}`
+}
+
+function closeReflectionConfirmModal () {
+  reflectionConfirmState = {
+    open: false,
+    saving: false,
+    sessionId: null,
+    payload: '',
+  }
+  confirmModalBackdropEl.classList.remove('open')
+  confirmModalBackdropEl.setAttribute('aria-hidden', 'true')
+  confirmModalPreviewEl.textContent = ''
+  setConfirmModalStatus('')
+  confirmModalConfirmEl.disabled = false
+  confirmModalCancelEl.disabled = false
+}
+
+function openReflectionConfirmModal (session, payload) {
+  if (!session || !payload) return
+
+  reflectionConfirmState = {
+    open: true,
+    saving: false,
+    sessionId: session.id,
+    payload,
+  }
+  confirmModalBodyEl.textContent = 'This reflection payload looks ready. Do you want to save it now?'
+  confirmModalPreviewEl.textContent = payload
+  setConfirmModalStatus('')
+  confirmModalConfirmEl.disabled = false
+  confirmModalCancelEl.disabled = false
+  confirmModalBackdropEl.classList.add('open')
+  confirmModalBackdropEl.setAttribute('aria-hidden', 'false')
+}
+
+async function saveReflectionPayloadFromModal () {
+  if (!reflectionConfirmState.open || reflectionConfirmState.saving) return
+
+  const session = getSession(reflectionConfirmState.sessionId)
+  if (!session) {
+    closeReflectionConfirmModal()
+    return
+  }
+
+  reflectionConfirmState.saving = true
+  confirmModalConfirmEl.disabled = true
+  confirmModalCancelEl.disabled = true
+  setConfirmModalStatus('Saving reflection…')
+
+  try {
+    const response = await fetch(`${API_BASE}/reflection/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ journal_json: reflectionConfirmState.payload }),
+    })
+    const data = await response.json()
+    const summary = data?.summary || (data?.ok ? 'Saved daily reflection successfully.' : 'Failed to save daily reflection.')
+    const toolEvent = {
+      tool_name: 'save_daily_reflection',
+      display_name: 'SAVE DAILY REFLECTION',
+      ok: Boolean(data?.ok),
+      summary,
+      result: data,
+    }
+
+    session.reflectionDraft = {
+      payload: reflectionConfirmState.payload,
+      status: data?.ok ? 'saved' : 'error',
+    }
+    pushAgentMsg(session, summary, [toolEvent], [])
+    await persistSessionsSafely()
+
+    if (data?.ok) {
+      setConfirmModalStatus(summary, 'ok')
+      setTimeout(() => closeReflectionConfirmModal(), 250)
+      return
+    }
+
+    setConfirmModalStatus(summary, 'err')
+  } catch (err) {
+    const summary = `Daily reflection was not saved because the request failed: ${err.message}`
+    session.reflectionDraft = {
+      payload: reflectionConfirmState.payload,
+      status: 'error',
+    }
+    pushAgentMsg(session, summary, [{
+      tool_name: 'save_daily_reflection',
+      display_name: 'SAVE DAILY REFLECTION',
+      ok: false,
+      summary,
+      result: { ok: false, error: { message: err.message } },
+    }], [])
+    await persistSessionsSafely()
+    setConfirmModalStatus(summary, 'err')
+  } finally {
+    reflectionConfirmState.saving = false
+    confirmModalConfirmEl.disabled = false
+    confirmModalCancelEl.disabled = false
+  }
+}
+
+function maybePromptToSaveReflection (session, content) {
+  if (!session || getSessionProfileId(session) !== 'reflection') return
+
+  const payload = extractJsonObjectFromText(content)
+  if (!payload) return
+  if (session.reflectionDraft?.payload === payload && session.reflectionDraft?.status === 'saved') return
+
+  session.reflectionDraft = {
+    payload,
+    status: 'pending',
+  }
+  void persistSessionsSafely()
+  openReflectionConfirmModal(session, payload)
 }
 
 function renderInputProgress () {
@@ -421,6 +914,7 @@ function persistConfig () {
 }
 
 async function switchSession (id) {
+  closeReflectionConfirmModal()
   currentId = id
   if (isEditingSessionTitle) {
     await stopSessionTitleEditing({ save: false })
@@ -670,11 +1164,23 @@ async function handleSend () {
   }
   const session = getSession(currentId)
   const profileId = getSessionProfileId(session)
+  if (profileId === 'reflection') {
+    if (isReflectionRestartPrompt(prompt)) {
+      session.reflectionContext = { mode: null }
+    } else {
+      const inferredMode = inferReflectionModeFromPrompt(prompt)
+      if (inferredMode) {
+        session.reflectionContext = { mode: inferredMode }
+      } else if (!session.reflectionContext || typeof session.reflectionContext !== 'object') {
+        session.reflectionContext = { mode: null }
+      }
+    }
+  }
   const activeProviderId = getActiveProviderId()
   const activeProviderConfig = getActiveProviderConfig()
   const currentProfileConfig = getCurrentProfileConfig()
   const apiKey = providerSecrets[getSecretScopeKey(profileId, activeProviderId)] || ''
-  const systemPrompt = getProfileSystemPrompt(profileId)
+  const systemPrompt = getProfileSystemPrompt(session)
 
   // Auto-title on first message
   if (session.messages.length === 0) {
@@ -712,6 +1218,7 @@ async function handleSend () {
         system_prompt:  systemPrompt,
         max_iterations: currentProfileConfig.maxIterations,
         think:          currentProfileConfig.think,
+        messages:       buildApiConversationMessages(session),
       }),
       signal: abortController.signal,
     })
@@ -848,6 +1355,7 @@ function parseSSEBlock (block) {
 function finalizeAgentMsg (session, content, toolEvents, modelEvents) {
   session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
   void persistSessionsSafely()
+  maybePromptToSaveReflection(session, content)
 }
 
 function pushAgentMsg (session, content, toolEvents, modelEvents = []) {
@@ -893,10 +1401,44 @@ stopBtn.addEventListener('click', () => {
   abortController?.abort()
 })
 
+confirmModalCancelEl.addEventListener('click', () => {
+  const session = getSession(reflectionConfirmState.sessionId)
+  if (session?.reflectionDraft?.status === 'pending') {
+    session.reflectionDraft.status = 'dismissed'
+    void persistSessionsSafely()
+  }
+  closeReflectionConfirmModal()
+})
+
+confirmModalConfirmEl.addEventListener('click', () => {
+  void saveReflectionPayloadFromModal()
+})
+
+confirmModalBackdropEl.addEventListener('click', event => {
+  if (event.target !== confirmModalBackdropEl || reflectionConfirmState.saving) return
+  const session = getSession(reflectionConfirmState.sessionId)
+  if (session?.reflectionDraft?.status === 'pending') {
+    session.reflectionDraft.status = 'dismissed'
+    void persistSessionsSafely()
+  }
+  closeReflectionConfirmModal()
+})
+
 userInput.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     handleSend()
+  }
+})
+
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && reflectionConfirmState.open && !reflectionConfirmState.saving) {
+    const session = getSession(reflectionConfirmState.sessionId)
+    if (session?.reflectionDraft?.status === 'pending') {
+      session.reflectionDraft.status = 'dismissed'
+      void persistSessionsSafely()
+    }
+    closeReflectionConfirmModal()
   }
 })
 
@@ -931,6 +1473,7 @@ sessionTitleInputEl.addEventListener('blur', () => {
 
 newSessionBtns.forEach(btn => {
   btn.addEventListener('click', async () => {
+    closeReflectionConfirmModal()
     const profileId = btn.dataset.profile || 'chat'
     const s = createSession(profileId)
     currentId = s.id
@@ -997,6 +1540,8 @@ function refreshProviderSettingsUI () {
   systemPromptInput.value = profileConfig.systemPrompt || ''
   baseUrlInput.value = providerConfig.baseUrl
   apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
+  reflectionWebhookUrlInput.value = appSecrets.reflectionWebhookUrl || ''
+  reflectionTokenInput.value = appSecrets.reflectionToken || ''
   apiKeyInput.placeholder = provider.requiresApiKey
     ? 'Required for this provider'
     : 'Optional unless required by provider'
@@ -1035,6 +1580,24 @@ function applyConfig () {
 
   refreshProviderBadges()
   persistConfig()
+}
+
+async function saveReflectionSettings () {
+  const nextWebhookUrl = reflectionWebhookUrlInput.value.trim()
+  const nextToken = reflectionTokenInput.value.trim()
+
+  appSecrets.reflectionWebhookUrl = nextWebhookUrl
+  appSecrets.reflectionToken = nextToken
+
+  try {
+    await window.electronAPI.saveAppSecret('daily_reflection_webhook_url', nextWebhookUrl)
+    await window.electronAPI.saveAppSecret('daily_reflection_token', nextToken)
+    await window.electronAPI.restartBackend()
+    setConnectivityStatus('Reflection save settings updated', 'ok')
+  } catch (err) {
+    console.error('Failed to save reflection settings', err)
+    setConnectivityStatus(err.message, 'err')
+  }
 }
 
 async function handleProviderChange () {
@@ -1127,6 +1690,8 @@ modelInput.addEventListener('change', applyConfig)
 systemPromptInput.addEventListener('input', applyConfig)
 baseUrlInput.addEventListener('change', applyConfig)
 apiKeyInput.addEventListener('change', applyConfig)
+reflectionWebhookUrlInput.addEventListener('change', () => { void saveReflectionSettings() })
+reflectionTokenInput.addEventListener('change', () => { void saveReflectionSettings() })
 maxIterInput.addEventListener('change', applyConfig)
 thinkInput.addEventListener('change', applyConfig)
 testConnectionBtn.addEventListener('click', () => { void testConnection() })
@@ -1188,6 +1753,11 @@ async function updateSessionProfile (profile) {
   if (!session) return
 
   session.profileId = normalizeSessionProfile(profile)
+  if (session.profileId !== 'reflection') {
+    session.reflectionContext = { mode: null }
+  } else if (!session.reflectionContext || typeof session.reflectionContext !== 'object') {
+    session.reflectionContext = { mode: null }
+  }
   const profileId = session.profileId
   const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
@@ -1238,6 +1808,14 @@ async function init () {
 
   populateProviderOptions()
   populateProfileOptions()
+
+  try {
+    appSecrets.reflectionWebhookUrl = await window.electronAPI.loadAppSecret('daily_reflection_webhook_url') || ''
+    appSecrets.reflectionToken = await window.electronAPI.loadAppSecret('daily_reflection_token') || ''
+  } catch (err) {
+    console.error('Failed to load reflection save settings', err)
+    setConnectivityStatus(err.message, 'err')
+  }
 
   // Ensure there is at least one session
   if (sessions.length === 0) {
