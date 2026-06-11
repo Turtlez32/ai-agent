@@ -555,6 +555,97 @@
       background: transparent; border: 1px solid var(--red); color: var(--red);
     }
     .stop-btn:hover { background: rgba(255,77,106,0.1); }
+
+    .confirm-modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(7, 10, 16, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 40;
+      padding: 20px;
+    }
+    .confirm-modal-backdrop.open { display: flex; }
+    .confirm-modal {
+      width: min(460px, 100%);
+      background: linear-gradient(180deg, rgba(24,28,39,0.98), rgba(16,19,27,0.98));
+      border: 1px solid var(--agent-border);
+      border-radius: 18px;
+      box-shadow: 0 28px 80px rgba(0,0,0,0.45);
+      padding: 22px 22px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .confirm-modal-title {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      color: var(--text-primary);
+    }
+    .confirm-modal-body {
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--text-sec);
+      white-space: pre-wrap;
+    }
+    .confirm-modal-preview {
+      max-height: 180px;
+      overflow: auto;
+      background: rgba(0,0,0,0.34);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 13px;
+      font-family: 'Consolas', 'Fira Code', monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      color: #a8c4ff;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .confirm-modal-status {
+      min-height: 18px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .confirm-modal-status.ok { color: var(--green); }
+    .confirm-modal-status.err { color: var(--red); }
+    .confirm-modal-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+    }
+    .confirm-modal-btn {
+      border-radius: 10px;
+      padding: 9px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      transition: border-color 0.15s, background 0.15s, color 0.15s, opacity 0.15s;
+    }
+    .confirm-modal-btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .confirm-modal-btn.secondary {
+      background: transparent;
+      color: var(--text-sec);
+    }
+    .confirm-modal-btn.secondary:hover:not(:disabled) {
+      border-color: var(--text-sec);
+      color: var(--text-primary);
+    }
+    .confirm-modal-btn.primary {
+      background: var(--blue);
+      border-color: rgba(42,92,255,0.7);
+      color: #fff;
+      box-shadow: 0 0 18px var(--blue-glow);
+    }
+    .confirm-modal-btn.primary:hover:not(:disabled) {
+      background: var(--blue-dim);
+    }
   </style>
 </head>
 <body>
@@ -622,6 +713,14 @@
         <div class="setting-row">
           <label>Bearer API Key</label>
           <input type="password" id="cfg-apikey" placeholder="Optional unless required by provider" />
+        </div>
+        <div class="setting-row">
+          <label>Reflection Webhook URL</label>
+          <input type="text" id="cfg-reflection-webhook-url" placeholder="https://your-n8n-host/webhook/your-id" />
+        </div>
+        <div class="setting-row">
+          <label>Reflection Token</label>
+          <input type="password" id="cfg-reflection-token" placeholder="Shared secret for reflection saves" />
         </div>
         <div class="setting-row">
           <div class="setting-row-actions">
@@ -705,6 +804,19 @@
 
   </div><!-- /main -->
 </div><!-- /shell -->
+
+<div class="confirm-modal-backdrop" id="confirm-modal-backdrop" aria-hidden="true">
+  <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+    <div class="confirm-modal-title" id="confirm-modal-title">Save Reflection?</div>
+    <div class="confirm-modal-body" id="confirm-modal-body">This reflection payload is ready to save.</div>
+    <pre class="confirm-modal-preview" id="confirm-modal-preview"></pre>
+    <div class="confirm-modal-status" id="confirm-modal-status"></div>
+    <div class="confirm-modal-actions">
+      <button class="confirm-modal-btn secondary" id="confirm-modal-cancel" type="button">Not yet</button>
+      <button class="confirm-modal-btn primary" id="confirm-modal-confirm" type="button">Save</button>
+    </div>
+  </div>
+</div>
 
 <script src="node_modules/marked/lib/marked.umd.js"></script>
 <script src="renderer.js"></script>

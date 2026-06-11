@@ -4,6 +4,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from daily_reflection_tool import save_daily_reflection
+
 from homelab_agent import (
     DEFAULT_BASE_URL,
     DEFAULT_MAX_ITERATIONS,
@@ -11,6 +13,7 @@ from homelab_agent import (
     DEFAULT_PROFILE,
     fetch_models,
     list_tools_for_profile,
+    normalize_conversation_messages,
     normalize_profile,
     normalize_base_url,
     run_agent_with_trace,
@@ -72,6 +75,10 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             self._handle_test_connection()
             return
 
+        if self.path == "/reflection/save":
+            self._handle_reflection_save()
+            return
+
         if self.path == "/chat/stream":
             self._handle_chat_stream()
             return
@@ -104,6 +111,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
         system_message = str(payload.get("system_prompt") or "").strip() or None
+        conversation_messages = normalize_conversation_messages(payload.get("messages"))
 
         try:
             result = run_agent_with_trace(
@@ -115,6 +123,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 think=think,
                 api_key=api_key,
                 system_message=system_message,
+                conversation_messages=conversation_messages,
             )
         except Exception as exc:
             self._write_json(
@@ -152,6 +161,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
         think = bool(payload.get("think", False))
         api_key = str(payload.get("api_key") or "").strip() or None
         system_message = str(payload.get("system_prompt") or "").strip() or None
+        conversation_messages = normalize_conversation_messages(payload.get("messages"))
 
         self.send_response(200)
         self._send_sse_headers()
@@ -183,6 +193,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 think=think,
                 api_key=api_key,
                 system_message=system_message,
+                conversation_messages=conversation_messages,
                 on_content_delta=lambda delta: send_event("content.delta", {"delta": delta}),
                 on_progress_event=lambda event: send_event("model.progress", event),
                 on_tool_event=lambda event: send_event("tool.event", event),
@@ -242,6 +253,34 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                 "models_response": models_response,
             },
         )
+
+    def _handle_reflection_save(self) -> None:
+        try:
+            payload = self._read_json_body()
+        except ValueError as exc:
+            self._write_json(400, {"ok": False, "error": {"message": str(exc)}})
+            return
+
+        journal_json_value = payload.get("journal_json")
+        payload_value = payload.get("payload")
+
+        if isinstance(journal_json_value, str) and journal_json_value.strip():
+            journal_json = journal_json_value
+        elif isinstance(payload_value, dict):
+            journal_json = json.dumps(payload_value)
+        else:
+            self._write_json(
+                400,
+                {
+                    "ok": False,
+                    "error": {"message": "Request body must include a non-empty 'journal_json' string or 'payload' object."},
+                },
+            )
+            return
+
+        result = save_daily_reflection(journal_json)
+        status_code = 200 if result.get("ok") else 400
+        self._write_json(status_code, result)
 
     def _read_json_body(self) -> dict[str, Any]:
         content_length = self.headers.get("Content-Length")
