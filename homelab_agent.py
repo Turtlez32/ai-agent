@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -21,6 +22,146 @@ DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL") or os.environ.get("OLLAM
 DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL") or os.environ.get("OLLAMA_MODEL", "local-model")
 DEFAULT_MAX_ITERATIONS = 8
 DEFAULT_PROFILE = "chat"
+DEFAULT_SEARCH_BASE_URL = os.environ.get("SEARXNG_BASE_URL", "https://search.turtleware.au").strip().rstrip("/")
+DEFAULT_SEARCH_LANGUAGE = os.environ.get("SEARXNG_LANGUAGE", "en-AU").strip() or "en-AU"
+DEFAULT_SEARCH_CATEGORY = os.environ.get("SEARXNG_CATEGORY", "general").strip() or "general"
+DEFAULT_SEARCH_RESULTS_LIMIT = 5
+
+CHAT_TOOL_SCHEMAS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "search_web",
+            "description": (
+                "Search the web using the configured SearXNG instance and return a short grounded result set. "
+                "Use this for current facts, recent events, or when external verification would help."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "The web search query.",
+                    },
+                    "categories": {
+                        "type": "string",
+                        "description": "Optional SearXNG search category such as general, news, images, videos, science, or it.",
+                    },
+                    "time_range": {
+                        "type": "string",
+                        "description": "Optional time range filter for supported engines: day, month, or year.",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+]
+
+def success_response(summary: str, data: Any) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "summary": summary,
+        "data": data,
+        "error": None,
+    }
+
+
+def error_response(summary: str, error_type: str, message: str, data: Any = None) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "summary": summary,
+        "data": data,
+        "error": {
+            "type": error_type,
+            "message": message,
+        },
+    }
+
+
+def _coerce_search_results(results: Any) -> list[dict[str, Any]]:
+    normalized_results: list[dict[str, Any]] = []
+    if not isinstance(results, list):
+        return normalized_results
+
+    for raw_result in results[:DEFAULT_SEARCH_RESULTS_LIMIT]:
+        if not isinstance(raw_result, dict):
+            continue
+
+        normalized_results.append(
+            {
+                "title": str(raw_result.get("title") or "").strip(),
+                "url": str(raw_result.get("url") or "").strip(),
+                "content": str(raw_result.get("content") or raw_result.get("snippet") or "").strip(),
+                "engine": str(raw_result.get("engine") or "").strip(),
+                "category": str(raw_result.get("category") or "").strip(),
+                "publishedDate": str(raw_result.get("publishedDate") or "").strip(),
+            }
+        )
+
+    return normalized_results
+
+
+def search_web(query: str, categories: str | None = None, time_range: str | None = None) -> dict[str, Any]:
+    normalized_query = str(query or "").strip()
+    if not normalized_query:
+        return error_response(
+            summary="Search was not run because the query was blank.",
+            error_type="invalid_query",
+            message="Provide a non-empty query string.",
+        )
+
+    request_params = {
+        "q": normalized_query,
+        "format": "json",
+        "language": DEFAULT_SEARCH_LANGUAGE,
+        "categories": str(categories or DEFAULT_SEARCH_CATEGORY).strip() or DEFAULT_SEARCH_CATEGORY,
+    }
+    normalized_time_range = str(time_range or "").strip().lower()
+    if normalized_time_range in {"day", "month", "year"}:
+        request_params["time_range"] = normalized_time_range
+
+    request_url = f"{DEFAULT_SEARCH_BASE_URL}/search?{urllib.parse.urlencode(request_params)}"
+    request = urllib.request.Request(
+        request_url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "AI-Agent/1.0",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except Exception as exc:
+        return error_response(
+            summary="Web search failed.",
+            error_type=type(exc).__name__,
+            message=str(exc),
+            data={"query": normalized_query, "url": request_url},
+        )
+
+    normalized_results = _coerce_search_results(payload.get("results"))
+    if not normalized_results:
+        return success_response(
+            summary=f'No search results found for "{normalized_query}".',
+            data={
+                "query": normalized_query,
+                "source": DEFAULT_SEARCH_BASE_URL,
+                "results": [],
+            },
+        )
+
+    return success_response(
+        summary=f'Found {len(normalized_results)} search result(s) for "{normalized_query}".',
+        data={
+            "query": normalized_query,
+            "source": DEFAULT_SEARCH_BASE_URL,
+            "results": normalized_results,
+        },
+    )
+
 
 HOMELAB_TOOL_SCHEMAS = [
     {
@@ -126,6 +267,10 @@ REFLECTION_TOOL_SCHEMAS = [
 ]
 
 
+CHAT_TOOL_FUNCTIONS = {
+    "search_web": search_web,
+}
+
 HOMELAB_TOOL_FUNCTIONS = {
     "ping_homelab": ping_homelab,
     "list_homelab_checks": list_homelab_checks,
@@ -141,8 +286,8 @@ REFLECTION_TOOL_FUNCTIONS = {
 CHAT_PROFILES = {
     "chat": {
         "label": "Chat",
-        "tool_schemas": [],
-        "tool_functions": {},
+        "tool_schemas": CHAT_TOOL_SCHEMAS,
+        "tool_functions": CHAT_TOOL_FUNCTIONS,
     },
     "reflection": {
         "label": "Reflection",
@@ -205,6 +350,7 @@ def system_prompt(profile: str | None) -> str:
     if normalized == "chat":
         return (
             "You are a friendly general assistant. "
+            "Ground all chat answers with the search_web tool before answering whenever possible. "
             "Respond naturally to normal conversation, greetings, and questions. "
             "Do not claim to have used tools and do not invent tool outputs. "
             "Keep answers concise and helpful."
@@ -336,6 +482,28 @@ def summarize_tool_events(tool_events: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def detect_forced_search_query(user_message: str, profile: str | None) -> str | None:
+    if normalize_profile(profile) != "chat":
+        return None
+
+    text = str(user_message or "").strip()
+    if not text:
+        return None
+    return text
+
+
+def build_forced_search_summary_prompt(user_message: str, search_result: dict[str, Any]) -> str:
+    return (
+        "The user explicitly asked for web-grounded current information. "
+        "Use the search results below to answer accurately. "
+        "Do not say you cannot browse. "
+        "Do not answer from stale knowledge if the search results provide the answer. "
+        "If the results are thin or conflicting, say that briefly and summarize only what is supported.\n\n"
+        f"User request:\n{user_message}\n\n"
+        f"Grounded search result JSON:\n{json.dumps(search_result, ensure_ascii=True)}"
+    )
+
+
 def execute_tool_call(tool_call: dict[str, Any], profile: str | None = None) -> tuple[str, str]:
     tool_functions = get_tool_functions(profile)
     function = tool_call.get("function", {})
@@ -408,6 +576,43 @@ def run_agent(
         messages.extend(history)
     else:
         messages.append({"role": "user", "content": user_message})
+
+    forced_search_query = detect_forced_search_query(user_message, normalized_profile)
+    if forced_search_query:
+        forced_search_result = search_web(forced_search_query)
+        if on_tool_call:
+            on_tool_call("search_web", json.dumps(forced_search_result))
+
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "forced-search-web",
+                        "type": "function",
+                        "function": {
+                            "name": "search_web",
+                            "arguments": json.dumps({"query": forced_search_query}),
+                        },
+                    }
+                ],
+            }
+        )
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": "forced-search-web",
+                "name": "search_web",
+                "content": json.dumps(forced_search_result),
+            }
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": build_forced_search_summary_prompt(user_message, forced_search_result),
+            }
+        )
 
     for _ in range(max_iterations):
         def forward_model_event(event_name: str, payload: Any) -> None:
