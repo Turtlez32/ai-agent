@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reflection PWA Plan</title>
+  <style>
+    :root {
+      --bg: #f5efe3;
+      --panel: rgba(255, 252, 246, 0.92);
+      --panel-strong: #fffaf0;
+      --ink: #1f2a2c;
+      --muted: #556366;
+      --line: rgba(31, 42, 44, 0.12);
+      --accent: #1f7a6b;
+      --accent-soft: rgba(31, 122, 107, 0.12);
+      --warm: #d98f3d;
+      --shadow: 0 18px 40px rgba(62, 52, 38, 0.12);
+      --radius: 22px;
+      --radius-sm: 14px;
+      --max: 1080px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at top left, rgba(217, 143, 61, 0.16), transparent 28%),
+        radial-gradient(circle at top right, rgba(31, 122, 107, 0.14), transparent 22%),
+        linear-gradient(180deg, #f8f2e8 0%, #f3ecde 100%);
+    }
+
+    .page {
+      width: min(calc(100% - 32px), var(--max));
+      margin: 0 auto;
+      padding: 32px 0 48px;
+    }
+
+    .hero,
+    .section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(12px);
+    }
+
+    .hero {
+      padding: 32px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      inset: auto -60px -60px auto;
+      width: 180px;
+      height: 180px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, rgba(31, 122, 107, 0.16), rgba(217, 143, 61, 0.1));
+    }
+
+    h1, h2, h3 {
+      margin: 0 0 12px;
+      line-height: 1.05;
+      font-weight: 700;
+    }
+
+    h1 {
+      font-size: clamp(2.2rem, 6vw, 4.2rem);
+      letter-spacing: -0.04em;
+      max-width: 11ch;
+    }
+
+    h2 {
+      font-size: clamp(1.4rem, 3vw, 2rem);
+      letter-spacing: -0.03em;
+    }
+
+    h3 {
+      font-size: 1.02rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+    }
+
+    p {
+      margin: 0;
+      line-height: 1.6;
+      color: var(--muted);
+      font-size: 1rem;
+    }
+
+    .lede {
+      margin-top: 18px;
+      max-width: 65ch;
+      font-size: 1.08rem;
+    }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+
+    .chip {
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      background: var(--panel-strong);
+      border: 1px solid var(--line);
+    }
+
+    .chip strong {
+      display: block;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 22px;
+      margin-top: 22px;
+    }
+
+    .stack {
+      display: grid;
+      gap: 22px;
+      margin-top: 22px;
+    }
+
+    .section {
+      padding: 24px;
+    }
+
+    ul, ol {
+      margin: 14px 0 0 20px;
+      padding: 0;
+      color: var(--ink);
+    }
+
+    li {
+      margin: 10px 0;
+      line-height: 1.55;
+    }
+
+    .note,
+    .callout {
+      margin-top: 16px;
+      padding: 16px 18px;
+      border-radius: var(--radius-sm);
+      background: var(--accent-soft);
+      border: 1px solid rgba(31, 122, 107, 0.14);
+    }
+
+    .callout.warm {
+      background: rgba(217, 143, 61, 0.11);
+      border-color: rgba(217, 143, 61, 0.22);
+    }
+
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .card {
+      padding: 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+    }
+
+    .flow {
+      margin-top: 18px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .flow-step {
+      padding: 14px 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: linear-gradient(180deg, rgba(255,255,255,0.95), rgba(249,245,236,0.95));
+    }
+
+    .flow-step span {
+      display: inline-block;
+      min-width: 28px;
+      margin-right: 8px;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .footer {
+      margin-top: 22px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    @media (max-width: 860px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+
+      .page {
+        width: min(calc(100% - 24px), var(--max));
+        padding-top: 20px;
+      }
+
+      .hero,
+      .section {
+        padding: 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <section class="hero">
+      <h1>Reflection PWA Plan</h1>
+      <p class="lede">
+        Build a small private PWA for daily reflections that works on Mac and phone, uses fixed questions,
+        calls local Ollama once at submit time for the summary, and routes the final payload through n8n to the
+        correct Notion database for each signed-in user.
+      </p>
+      <div class="summary">
+        <div class="chip">
+          <strong>Best Fit</strong>
+          Shared web app with mobile-first form flow
+        </div>
+        <div class="chip">
+          <strong>AI Scope</strong>
+          Summary only, not interview control
+        </div>
+        <div class="chip">
+          <strong>Auth</strong>
+          Per-user login with private routing
+        </div>
+        <div class="chip">
+          <strong>Host</strong>
+          Homelab service running idle until used
+        </div>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="section">
+        <h2>Why This Shape Fits</h2>
+        <p>
+          A PWA gives you one reflection experience across Mac and phone, keeps the form logic deterministic,
+          and lets the AI step happen once at the end instead of steering the whole flow. That is simpler to
+          host, easier to debug, and much safer for private journaling data.
+        </p>
+        <div class="callout">
+          The app can stay running in the homelab with low overhead. It just waits for someone to sign in,
+          answer the questions, and submit.
+        </div>
+        <ol>
+          <li>Open the app on desktop or phone.</li>
+          <li>Sign in as yourself or your wife.</li>
+          <li>Complete the same fixed reflection questions.</li>
+          <li>Submit answers to the backend.</li>
+          <li>Backend asks local Ollama for a summary.</li>
+          <li>Backend sends the final JSON to n8n.</li>
+          <li>n8n writes to the correct Notion database for that user.</li>
+        </ol>
+      </section>
+
+      <section class="section">
+        <h2>Recommended Principles</h2>
+        <div class="mini-grid">
+          <div class="card">
+            <h3>Deterministic Input</h3>
+            <p>Questions come from the app, not the model.</p>
+          </div>
+          <div class="card">
+            <h3>Private Routing</h3>
+            <p>Each account maps to its own Notion destination.</p>
+          </div>
+          <div class="card">
+            <h3>Single AI Step</h3>
+            <p>Use Ollama only for the final summary.</p>
+          </div>
+          <div class="card">
+            <h3>PWA First</h3>
+            <p>Installable on phone, but still easy to host.</p>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack">
+      <section class="section">
+        <h2>Suggested Architecture</h2>
+        <div class="flow">
+          <div class="flow-step"><span>1.</span> PWA frontend serves the reflection form and user session.</div>
+          <div class="flow-step"><span>2.</span> Auth layer identifies which person is signed in.</div>
+          <div class="flow-step"><span>3.</span> Backend validates the answers and builds a structured reflection payload.</div>
+          <div class="flow-step"><span>4.</span> Backend calls local Ollama with a tight summarization prompt.</div>
+          <div class="flow-step"><span>5.</span> Backend adds the returned summary to the payload.</div>
+          <div class="flow-step"><span>6.</span> Backend forwards the final payload to n8n with the user identity attached.</div>
+          <div class="flow-step"><span>7.</span> n8n chooses the matching Notion database and creates the entry.</div>
+        </div>
+        <div class="note">
+          Keep Ollama and n8n on the private side of the network. The PWA should talk to your backend, not directly to Ollama or Notion.
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Auth Plan</h2>
+        <p>
+          Since both of you will use the same app but store reflections in separate Notion databases, the app needs
+          identity at submit time. The simplest model is a shared app with private accounts.
+        </p>
+        <ul>
+          <li>Use login with one account per person.</li>
+          <li>Store a stable internal user id such as <code>tim</code> and <code>wife</code>.</li>
+          <li>Attach that user id to every submitted reflection payload.</li>
+          <li>Do not let the browser decide the Notion destination directly.</li>
+          <li>Keep the user-to-Notion mapping on the server or in n8n configuration.</li>
+        </ul>
+        <div class="callout warm">
+          Best privacy model: the frontend sends <code>userId</code> plus reflection answers, and the backend or n8n uses that
+          <code>userId</code> to select the correct Notion database. That avoids exposing Notion database ids or routing rules in the client.
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Per-User Notion Routing</h2>
+        <p>
+          This is the key difference from the current single-destination reflection flow. Instead of one webhook target
+          assuming one database, the automation needs a small routing layer.
+        </p>
+        <div class="mini-grid">
+          <div class="card">
+            <h3>Option 1</h3>
+            <p>n8n receives <code>userId</code> and switches between two Notion database ids inside the workflow.</p>
+          </div>
+          <div class="card">
+            <h3>Option 2</h3>
+            <p>Backend resolves the right Notion destination and sends a normalized request to n8n.</p>
+          </div>
+        </div>
+        <p style="margin-top:16px;">
+          Option 1 is usually cleaner for your setup because n8n already owns the Notion write step and can centralize
+          the per-user mapping in one place.
+        </p>
+      </section>
+
+      <section class="section">
+        <h2>Suggested Payload Shape</h2>
+        <p>
+          Keep the final JSON stable so the app, Ollama prompt, and n8n workflow all agree on the contract.
+        </p>
+        <pre style="margin-top:16px; padding:18px; overflow:auto; border-radius:14px; background:#1f2a2c; color:#f8f2e8; border:1px solid rgba(255,255,255,0.08);"><code>{
+  "userId": "tim",
+  "submittedAt": "2026-06-15T20:30:00+10:00",
+  "date": "2026-06-15",
+  "answers": {
+    "mood": "...",
+    "mainEvent": "...",
+    "workNotes": ["..."],
+    "healthNotes": ["..."],
+    "gratitude": ["..."],
+    "tomorrowFocus": ["..."]
+  },
+  "aiSummary": "...",
+  "destination": {
+    "type": "notion",
+    "routeKey": "tim-reflections"
+  }
+}</code></pre>
+        <div class="note">
+          The backend can generate <code>destination.routeKey</code> from the signed-in user, or skip it entirely and let n8n derive the route from <code>userId</code>.
+        </div>
+      </section>
+
+      <section class="section">
+        <h2>Homelab Hosting Notes</h2>
+        <ul>
+          <li>Run the PWA and backend behind your existing reverse proxy.</li>
+          <li>Use HTTPS if you want reliable install-to-home-screen behavior on phones.</li>
+          <li>Use Tailscale or VPN if you want access outside the house without exposing it publicly.</li>
+          <li>Keep Ollama private on the LAN and only callable from the backend service.</li>
+          <li>Protect the app with auth before any reflection data is shown or submitted.</li>
+        </ul>
+      </section>
+
+      <section class="section">
+        <h2>Good First Build Order</h2>
+        <ol>
+          <li>Create the reflection form UI with fixed questions and local draft saving.</li>
+          <li>Add login and identify each user with a stable internal id.</li>
+          <li>Build one submit endpoint that validates and stores the form payload.</li>
+          <li>Add the Ollama summarization step after validation.</li>
+          <li>Send the final payload to n8n.</li>
+          <li>Add routing in n8n to write to the correct Notion database per user.</li>
+          <li>Install the PWA on phone and test the full flow end to end.</li>
+        </ol>
+      </section>
+
+      <section class="section">
+        <h2>My Recommendation</h2>
+        <p>
+          Build a small responsive PWA with login, fixed reflection questions, and one backend submit route. Use
+          Ollama only to produce the final summary, then hand off to n8n for per-user Notion routing. That gives you
+          the simplest long-term setup for shared use, private storage, and homelab hosting.
+        </p>
+      </section>
+    </div>
+
+    <p class="footer">Saved plan for the homelab reflection PWA direction.</p>
+  </main>
+</body>
+</html>

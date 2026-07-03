@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Agent MCP Integration Plan</title>
+  <style>
+    :root {
+      --bg: #f2efe8;
+      --panel: rgba(255, 255, 252, 0.92);
+      --panel-strong: #fffdfa;
+      --ink: #1f2528;
+      --muted: #58656c;
+      --line: rgba(31, 37, 40, 0.12);
+      --accent: #0f766e;
+      --accent-soft: rgba(15, 118, 110, 0.12);
+      --warm: #b76e2b;
+      --warm-soft: rgba(183, 110, 43, 0.11);
+      --shadow: 0 22px 44px rgba(48, 44, 36, 0.12);
+      --radius: 24px;
+      --radius-sm: 16px;
+      --max: 1120px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      font-family: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      background:
+        radial-gradient(circle at 0% 0%, rgba(183, 110, 43, 0.16), transparent 26%),
+        radial-gradient(circle at 100% 0%, rgba(15, 118, 110, 0.12), transparent 24%),
+        linear-gradient(180deg, #f7f4ed 0%, #efe9de 100%);
+    }
+
+    .page {
+      width: min(calc(100% - 32px), var(--max));
+      margin: 0 auto;
+      padding: 30px 0 48px;
+    }
+
+    .hero,
+    .section {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(12px);
+    }
+
+    .hero {
+      padding: 34px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .hero::after {
+      content: "";
+      position: absolute;
+      width: 220px;
+      height: 220px;
+      right: -70px;
+      bottom: -70px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, rgba(15, 118, 110, 0.18), rgba(183, 110, 43, 0.08));
+    }
+
+    h1, h2, h3 {
+      margin: 0 0 12px;
+      line-height: 1.05;
+      font-weight: 700;
+    }
+
+    h1 {
+      font-size: clamp(2.3rem, 6vw, 4.6rem);
+      letter-spacing: -0.05em;
+      max-width: 10ch;
+    }
+
+    h2 {
+      font-size: clamp(1.35rem, 3vw, 2rem);
+      letter-spacing: -0.035em;
+    }
+
+    h3 {
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--accent);
+    }
+
+    p {
+      margin: 0;
+      color: var(--muted);
+      line-height: 1.62;
+      font-size: 1rem;
+    }
+
+    .lede {
+      margin-top: 18px;
+      max-width: 66ch;
+      font-size: 1.08rem;
+    }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 14px;
+      margin-top: 24px;
+    }
+
+    .chip,
+    .card,
+    .flow-step {
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--line);
+      background: var(--panel-strong);
+    }
+
+    .chip {
+      padding: 14px 16px;
+    }
+
+    .chip strong {
+      display: block;
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1.1fr 0.9fr;
+      gap: 22px;
+      margin-top: 22px;
+    }
+
+    .stack {
+      display: grid;
+      gap: 22px;
+      margin-top: 22px;
+    }
+
+    .section {
+      padding: 24px;
+    }
+
+    ul, ol {
+      margin: 14px 0 0 20px;
+      padding: 0;
+    }
+
+    li {
+      margin: 10px 0;
+      line-height: 1.56;
+    }
+
+    .callout {
+      margin-top: 16px;
+      padding: 16px 18px;
+      border-radius: var(--radius-sm);
+      background: var(--accent-soft);
+      border: 1px solid rgba(15, 118, 110, 0.16);
+    }
+
+    .callout.warm {
+      background: var(--warm-soft);
+      border-color: rgba(183, 110, 43, 0.22);
+    }
+
+    .mini-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .card {
+      padding: 16px;
+    }
+
+    .card p + p {
+      margin-top: 8px;
+    }
+
+    .flow {
+      margin-top: 18px;
+      display: grid;
+      gap: 10px;
+    }
+
+    .flow-step {
+      padding: 14px 16px;
+      background: linear-gradient(180deg, rgba(255,255,255,0.96), rgba(248,244,236,0.96));
+    }
+
+    .flow-step span {
+      display: inline-block;
+      min-width: 28px;
+      margin-right: 8px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .footer {
+      margin-top: 22px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    @media (max-width: 860px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+
+      .page {
+        width: min(calc(100% - 24px), var(--max));
+        padding-top: 20px;
+      }
+
+      .hero,
+      .section {
+        padding: 20px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <section class="hero">
+      <h1>AI Agent MCP Integration Plan</h1>
+      <p class="lede">
+        Evolve the current local AI Agent into a more capable desktop app that can use remote MCP servers,
+        starting with the smaller PlanManager server first, then building toward a nicer local frontend for
+        chat and reflections with controlled writes and profile-aware tool access.
+      </p>
+      <div class="summary">
+        <div class="chip">
+          <strong>First Move</strong>
+          Get PlanManager MCP working end to end in the app before adding Notion.
+        </div>
+        <div class="chip">
+          <strong>Main Goal</strong>
+          Add app-owned MCP client support without breaking the existing local tool flow.
+        </div>
+        <div class="chip">
+          <strong>Product Shape</strong>
+          A local desktop app with chat, reflections, and lightweight plan management.
+        </div>
+        <div class="chip">
+          <strong>Approach</strong>
+          Start small, prove the path, then improve UX and guardrails iteratively.
+        </div>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="section">
+        <h3>Why This Direction</h3>
+        <h2>Use the smaller MCP server to prove the integration layer</h2>
+        <p>
+          The current app already supports model tool-calling, but its tools are statically registered local Python
+          functions. That means the shortest path is not a full rewrite. It is a careful extension that lets the app
+          discover remote MCP tools, translate them into the app's existing tool shape, and dispatch those calls back
+          through an MCP client layer.
+        </p>
+        <div class="callout">
+          PlanManager is the right first server because it is small, known, and easy to verify. Once the app can list,
+          create, update, fetch, and delete plans through MCP, the same architecture can support Notion later with
+          better confidence and less guesswork.
+        </div>
+      </section>
+
+      <section class="section">
+        <h3>Success Criteria</h3>
+        <h2>What "working" means for phase one</h2>
+        <ul>
+          <li>The app can connect to the PlanManager MCP server from its own config, not from Codex-only config.</li>
+          <li>The chat profile can see MCP-backed tools in the local app tool inventory.</li>
+          <li>The model can create and retrieve a plan through the existing chat loop.</li>
+          <li>The UI clearly shows MCP-backed tool activity and errors.</li>
+          <li>The local-only experience remains intact for normal chat and reflection flows.</li>
+        </ul>
+      </section>
+    </div>
+
+    <section class="section stack">
+      <div>
+        <h3>Architecture</h3>
+        <h2>Build an adapter layer, not a second agent</h2>
+        <div class="mini-grid">
+          <div class="card">
+            <h3>1. MCP Config</h3>
+            <p>Introduce an app-owned config file for MCP servers, enabled profiles, auth env vars, and read/write policy.</p>
+          </div>
+          <div class="card">
+            <h3>2. MCP Client</h3>
+            <p>Connect to one or more remote MCP servers, fetch tools, and normalize them into the app's current schema.</p>
+          </div>
+          <div class="card">
+            <h3>3. Tool Adapter</h3>
+            <p>Wrap remote tools so the existing agent loop can call them as if they were local functions.</p>
+          </div>
+          <div class="card">
+            <h3>4. Policy Layer</h3>
+            <p>Gate write actions by profile, allowlist, or explicit confirmation before the app sends them upstream.</p>
+          </div>
+          <div class="card">
+            <h3>5. UI Surface</h3>
+            <p>Show which tools are local vs MCP-backed, plus progress, result summaries, and failure states.</p>
+          </div>
+          <div class="card">
+            <h3>6. Future Notion Path</h3>
+            <p>After PlanManager works, add Notion through the same adapter with stricter write controls and routing.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout warm">
+        Do not let the app directly depend on Codex thread-visible MCP tools. The app should own its own server config
+        and connection logic so it works independently as a local product.
+      </div>
+    </section>
+
+    <div class="grid">
+      <section class="section">
+        <h3>Phase Plan</h3>
+        <h2>Implementation in practical slices</h2>
+        <div class="flow">
+          <div class="flow-step"><span>1.</span> Add app config for MCP servers, starting with PlanManager only.</div>
+          <div class="flow-step"><span>2.</span> Build a small Python MCP client module that can list tools and call them.</div>
+          <div class="flow-step"><span>3.</span> Extend the current tool registry so chat can include both local and remote tools.</div>
+          <div class="flow-step"><span>4.</span> Wire tool execution so remote calls return the same structured payload shape as local tools.</div>
+          <div class="flow-step"><span>5.</span> Add light UI indicators for MCP connectivity, active server count, and tool results.</div>
+          <div class="flow-step"><span>6.</span> Smoke test with the five PlanManager tools until create and fetch are reliable.</div>
+          <div class="flow-step"><span>7.</span> Add write guardrails, then expand to plan update and delete.</div>
+          <div class="flow-step"><span>8.</span> Only after that, add the Notion server as a second MCP target.</div>
+        </div>
+      </section>
+
+      <section class="section">
+        <h3>Frontend Direction</h3>
+        <h2>Move toward a local app that feels intentional</h2>
+        <ul>
+          <li>Keep the app local-first, with the Electron shell and local API staying as the primary boundary.</li>
+          <li>Separate modes clearly: chat, reflection, and plans should feel related but not collapsed into one generic thread.</li>
+          <li>Make reflections calmer and more guided, with a dedicated flow rather than a noisy general chat surface.</li>
+          <li>Expose MCP-backed actions in a way that feels inspectable, especially for plan creation and updates.</li>
+          <li>Treat plan management as a first-class side panel or workspace view once the backend path is stable.</li>
+        </ul>
+        <div class="callout">
+          The product vision here is not "another chat app." It is a local thinking and workflow companion with structured
+          reflections, practical task planning, and a trustworthy tool layer.
+        </div>
+      </section>
+    </div>
+
+    <section class="section">
+      <h3>Near-Term Build</h3>
+      <h2>The first coding sprint should stay deliberately narrow</h2>
+      <ol>
+        <li>Create a local MCP config file and loader for the app.</li>
+        <li>Implement PlanManager connection and tool discovery.</li>
+        <li>Expose the PlanManager tools in the chat profile only.</li>
+        <li>Prove `plan_list`, `plan_create`, and `plan_get` from the app loop.</li>
+        <li>Add simple UI feedback so the tool calls are visible and debuggable.</li>
+        <li>After the loop is stable, layer on plan-focused UX and then the reflection polish.</li>
+      </ol>
+      <div class="callout warm">
+        This keeps the first milestone small enough to finish, while still unlocking the larger direction:
+        a good local app for chat and reflections with real workflow actions behind it.
+      </div>
+    </section>
+
+    <p class="footer">
+      Working sequence: PlanManager MCP first, app-owned client layer second, Notion later, polished local UX throughout.
+    </p>
+  </main>
+</body>
+</html>
