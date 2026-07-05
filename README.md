@@ -9,9 +9,8 @@ This repository owns the UI, chat/session state, provider configuration, secure 
 ```text
 AgentDesk on macOS
 ├── OpenAI-compatible providers
-│   ├── LM Studio
-│   ├── Ollama / AI Homelab
-│   └── Hermes Homelab
+│   ├── Ollama Local
+│   └── Ollama Cloud
 └── MCP Streamable HTTP servers
     ├── PlanManager (hosted HTTPS)
     └── AI-MCP (private LAN / WireGuard)
@@ -45,9 +44,8 @@ python3 -m unittest discover -v
 
 Built-in provider defaults:
 
-- LM Studio Local: `http://127.0.0.1:1234/v1`
-- AI Homelab: `http://ai.turtleware.au:11434`
-- Hermes Homelab: `http://hermes.turtleware.au:8642/v1`
+- Ollama Local: `http://127.0.0.1:11434/v1`
+- Ollama Cloud: configurable base URL and API key, intended for your Ollama Cloud account
 
 Provider API keys are encrypted through Electron `safeStorage`.
 
@@ -55,8 +53,8 @@ Provider API keys are encrypted through Electron `safeStorage`.
 
 Built-in server defaults:
 
-- PlanManager: `https://plans.turtlez.au/api/mcp`, available to the Chat profile.
-- Homelab: `http://10.3.40.23:8000/mcp`, available to the Homelab profile.
+- PlanManager: `https://plans.turtlez.au/api/mcp`, available to the `ollama-local` and `ollama-cloud` profiles.
+- Homelab: `http://10.3.40.23:8000/mcp`, available to the `ollama-local` and `ollama-cloud` profiles.
 
 Both are disabled until enabled in Settings and require independently stored bearer tokens.
 
@@ -75,21 +73,22 @@ Additional MCP servers can be added to the non-secret `agentdesk-mcp.json` file 
     "example": {
       "enabled": true,
       "url": "https://example.test/mcp",
-      "profiles": ["chat"]
+      "profiles": ["ollama-local"]
     }
   }
 }
 ```
 
-Server names must contain lowercase letters, numbers, underscores, or hyphens. A profile may be `chat`, `reflection`, `homelab`, or `*`.
+Server names must contain lowercase letters, numbers, underscores, or hyphens. A profile may be `ollama-local`, `ollama-cloud`, or `*`.
 
 Secrets are never read from this file. Built-in server tokens are managed in Settings. Future UI work can add arbitrary-server token management without changing the Python adapter.
 
 ## Session profiles
 
-- Chat: general conversation, web search, and enabled Chat MCP servers.
-- Reflection: guided reflection with the explicit save tool.
-- Homelab: tools discovered from the private AI-MCP server.
+- Ollama Local: local or homelab Ollama-compatible endpoint, with its own saved base URL, model, and API key.
+- Ollama Cloud: external Ollama Cloud endpoint, with its own saved base URL, model, and API key.
+
+Each profile stores settings separately, so local and cloud connections can point at different endpoints and use different models at the same time.
 
 MCP discovery failures do not stop normal chat; the affected remote tools are omitted until the server becomes available.
 
@@ -100,18 +99,20 @@ Electron starts `homelab_api.py` on `127.0.0.1:8765`.
 Endpoints:
 
 - `GET /health`
-- `GET /tools?profile=chat`
+- `GET /tools?profile=ollama-local`
 - `GET /mcp/status`
+- `POST /tools/run`
 - `POST /chat`
 - `POST /chat/stream`
 - `POST /test-connection`
-- `POST /reflection/save`
+
+For deterministic MCP testing in the chat UI, you can run a tool directly with:
+
+```text
+/tool mcp__planmanager__plan_list {}
+```
 
 Despite its historical filename, `homelab_api.py` is now the local AgentDesk bridge. It does not host the homelab MCP server or execute homelab commands.
-
-## Reflection integration
-
-Reflection entries may be sent to the configured n8n webhook through `daily_reflection_tool.py`. The webhook URL and shared token are encrypted with `safeStorage` and passed only to the spawned Python process.
 
 ## Build
 

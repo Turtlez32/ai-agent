@@ -7,6 +7,7 @@ from remote_mcp_adapter import (
     StreamableHTTPMCPClient,
     _decode_mcp_body,
     local_tool_name,
+    normalize_tool_result,
 )
 
 
@@ -103,6 +104,40 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
             local_tool_name("home-lab", "get status"),
             "mcp__home-lab__get_status",
         )
+
+    def test_normalizes_structured_content_only_tool_result(self):
+        raw_result = {
+            "structuredContent": {
+                "plans": [{"slug": "abc123", "title": "Test Plan"}],
+            },
+            "content": [
+                {
+                    "type": "text",
+                    "text": "Here are your active plans.",
+                }
+            ],
+            "isError": False,
+        }
+
+        normalized = normalize_tool_result(raw_result, "plan_list completed successfully.")
+
+        self.assertTrue(normalized["ok"])
+        self.assertEqual(normalized["summary"], "Here are your active plans.")
+        self.assertEqual(normalized["data"], {"plans": [{"slug": "abc123", "title": "Test Plan"}]})
+        self.assertIsNone(normalized["error"])
+
+    def test_normalizes_json_text_payload_without_ok_field(self):
+        normalized = normalize_tool_result(
+            {
+                "plans": [{"slug": "xyz789", "title": "Another Plan"}],
+            },
+            "plan_list completed successfully.",
+        )
+
+        self.assertTrue(normalized["ok"])
+        self.assertEqual(normalized["summary"], "plan_list completed successfully.")
+        self.assertEqual(normalized["data"], {"plans": [{"slug": "xyz789", "title": "Another Plan"}]})
+        self.assertIsNone(normalized["error"])
 
 
 if __name__ == "__main__":

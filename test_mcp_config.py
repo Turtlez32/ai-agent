@@ -21,12 +21,12 @@ class MCPConfigTests(unittest.TestCase):
                 "planmanager": {
                     "enabled": True,
                     "url": "https://plans.turtlez.au/api/mcp/",
-                    "profiles": ["chat"],
+                    "profiles": ["ollama-cloud"],
                 },
                 "homelab": {
                     "enabled": True,
                     "url": "http://10.3.40.23:8000/mcp",
-                    "profiles": ["homelab"],
+                    "profiles": ["ollama-local"],
                 },
             }
         })
@@ -41,9 +41,25 @@ class MCPConfigTests(unittest.TestCase):
 
         self.assertEqual(config["planmanager"].url, DEFAULT_SERVERS["planmanager"]["url"])
         self.assertEqual(config["homelab"].token, "home-token")
-        self.assertTrue(config["planmanager"].supports_profile("chat"))
+        self.assertTrue(config["planmanager"].supports_profile("ollama-local"))
+        self.assertTrue(config["planmanager"].supports_profile("ollama-cloud"))
         self.assertFalse(config["planmanager"].supports_profile("homelab"))
         self.assertTrue(config["homelab"].configured)
+
+    def test_built_in_server_profiles_are_merged_forward_from_defaults(self):
+        path = self.write_config({
+            "servers": {
+                "planmanager": {
+                    "enabled": True,
+                    "url": DEFAULT_SERVERS["planmanager"]["url"],
+                    "profiles": ["ollama-cloud"],
+                }
+            }
+        })
+
+        server = load_mcp_config(path, {})["planmanager"]
+
+        self.assertEqual(server.profiles, ("ollama-local", "ollama-cloud"))
 
     def test_token_is_never_read_from_the_config_document(self):
         path = self.write_config({
@@ -51,7 +67,7 @@ class MCPConfigTests(unittest.TestCase):
                 "planmanager": {
                     "enabled": True,
                     "url": DEFAULT_SERVERS["planmanager"]["url"],
-                    "profiles": ["chat"],
+                    "profiles": ["ollama-cloud"],
                     "token": "must-not-be-used",
                 }
             }
@@ -68,7 +84,7 @@ class MCPConfigTests(unittest.TestCase):
                 "custom": {
                     "enabled": True,
                     "url": "file:///tmp/mcp.sock",
-                    "profiles": ["chat"],
+                    "profiles": ["ollama-local"],
                 }
             }
         })
@@ -82,7 +98,7 @@ class MCPConfigTests(unittest.TestCase):
                 "custom": {
                     "enabled": True,
                     "url": "https://mcp.example.test/mcp",
-                    "profiles": ["chat", "homelab"],
+                    "profiles": ["ollama-local", "ollama-cloud"],
                 }
             }
         })
@@ -98,7 +114,7 @@ class MCPConfigTests(unittest.TestCase):
             status = get_mcp_status()
 
         self.assertTrue(status["servers"]["custom"]["ready"])
-        self.assertEqual(status["servers"]["custom"]["profiles"], ["chat", "homelab"])
+        self.assertEqual(status["servers"]["custom"]["profiles"], ["ollama-local", "ollama-cloud"])
         self.assertNotIn("secret-token", json.dumps(status))
 
 

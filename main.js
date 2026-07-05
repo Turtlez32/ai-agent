@@ -21,12 +21,12 @@ const DEFAULT_MCP_CONFIG = {
     planmanager: {
       enabled: false,
       url: 'https://plans.turtlez.au/api/mcp',
-      profiles: ['chat'],
+      profiles: ['ollama-local', 'ollama-cloud'],
     },
     homelab: {
       enabled: false,
       url: 'http://10.3.40.23:8000/mcp',
-      profiles: ['homelab'],
+      profiles: ['ollama-local', 'ollama-cloud'],
     },
   },
 }
@@ -75,10 +75,15 @@ function getMcpConfigFilePath () {
 function normalizeMcpConfig (rawConfig) {
   const rawServers = rawConfig?.servers && typeof rawConfig.servers === 'object'
     ? rawConfig.servers
-    : DEFAULT_MCP_CONFIG.servers
+    : {}
   const servers = {}
 
-  Object.entries(rawServers).forEach(([rawName, rawServer]) => {
+  const mergedServers = {
+    ...DEFAULT_MCP_CONFIG.servers,
+    ...rawServers,
+  }
+
+  Object.entries(mergedServers).forEach(([rawName, rawServer]) => {
     const name = String(rawName || '').trim().toLowerCase()
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) {
       throw new Error('MCP server names must use lowercase letters, numbers, underscores, or hyphens.')
@@ -96,9 +101,9 @@ function normalizeMcpConfig (rawConfig) {
       throw new Error(`MCP server "${name}" must use HTTP or HTTPS.`)
     }
 
-    const rawProfiles = Array.isArray(rawServer?.profiles) && rawServer.profiles.length
-      ? rawServer.profiles
-      : (defaults.profiles || ['chat'])
+    const defaultProfiles = Array.isArray(defaults.profiles) ? defaults.profiles : []
+    const savedProfiles = Array.isArray(rawServer?.profiles) ? rawServer.profiles : []
+    const rawProfiles = [...defaultProfiles, ...savedProfiles]
     const profiles = [...new Set(rawProfiles.map(profile => String(profile || '').trim().toLowerCase()).filter(Boolean))]
     if (!profiles.length) {
       throw new Error(`MCP server "${name}" must have at least one profile.`)
@@ -115,12 +120,7 @@ function normalizeMcpConfig (rawConfig) {
 }
 
 function mergeDefaultMcpServers (config) {
-  return normalizeMcpConfig({
-    servers: {
-      ...DEFAULT_MCP_CONFIG.servers,
-      ...(config?.servers || {}),
-    },
-  })
+  return normalizeMcpConfig(config)
 }
 
 async function loadMcpSecrets (config) {
@@ -304,8 +304,6 @@ function showSystemNotification ({ title, body }) {
 async function spawnApi () {
   const pythonBin = resolvePythonBin()
   const apiScript = resolveApiScript()
-  const reflectionWebhookUrl = await loadAppSecret('daily_reflection_webhook_url')
-  const reflectionToken = await loadAppSecret('daily_reflection_token')
   const mcpConfig = await loadMcpConfig()
   const mcpSecrets = await loadMcpSecrets(mcpConfig)
   await saveMcpConfig(mcpConfig)
@@ -317,8 +315,6 @@ async function spawnApi () {
   ], {
     env: {
       ...process.env,
-      DAILY_REFLECTION_WEBHOOK_URL: reflectionWebhookUrl || process.env.DAILY_REFLECTION_WEBHOOK_URL || '',
-      DAILY_REFLECTION_TOKEN: reflectionToken || process.env.DAILY_REFLECTION_TOKEN || '',
       AGENTDESK_MCP_CONFIG: mcpConfigFile,
       AGENTDESK_MCP_SECRETS: JSON.stringify(mcpSecrets),
     },

@@ -80,10 +80,10 @@
       box-shadow: 0 0 10px var(--blue-glow);
       transform: translateY(-1px);
     }
-    .new-session-btn[data-profile="reflection"] { color: #76d6b7; border-color: rgba(118,214,183,0.28); background: rgba(118,214,183,0.08); }
-    .new-session-btn[data-profile="reflection"]:hover { background: rgba(118,214,183,0.16); box-shadow: 0 0 10px rgba(118,214,183,0.18); }
-    .new-session-btn[data-profile="homelab"] { color: #ffcb72; border-color: rgba(255,203,114,0.28); background: rgba(255,203,114,0.08); }
-    .new-session-btn[data-profile="homelab"]:hover { background: rgba(255,203,114,0.16); box-shadow: 0 0 10px rgba(255,203,114,0.16); }
+    .new-session-btn[data-profile="ollama-local"] { color: #76d6b7; border-color: rgba(118,214,183,0.28); background: rgba(118,214,183,0.08); }
+    .new-session-btn[data-profile="ollama-local"]:hover { background: rgba(118,214,183,0.16); box-shadow: 0 0 10px rgba(118,214,183,0.18); }
+    .new-session-btn[data-profile="ollama-cloud"] { color: #7db4ff; border-color: rgba(125,180,255,0.28); background: rgba(125,180,255,0.08); }
+    .new-session-btn[data-profile="ollama-cloud"]:hover { background: rgba(125,180,255,0.16); box-shadow: 0 0 10px rgba(125,180,255,0.18); }
 
     .sidebar-section-label {
       padding: 10px 16px 5px;
@@ -556,96 +556,6 @@
     }
     .stop-btn:hover { background: rgba(255,77,106,0.1); }
 
-    .confirm-modal-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(7, 10, 16, 0.72);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      z-index: 40;
-      padding: 20px;
-    }
-    .confirm-modal-backdrop.open { display: flex; }
-    .confirm-modal {
-      width: min(460px, 100%);
-      background: linear-gradient(180deg, rgba(24,28,39,0.98), rgba(16,19,27,0.98));
-      border: 1px solid var(--agent-border);
-      border-radius: 18px;
-      box-shadow: 0 28px 80px rgba(0,0,0,0.45);
-      padding: 22px 22px 18px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-    .confirm-modal-title {
-      font-size: 18px;
-      font-weight: 700;
-      letter-spacing: -0.2px;
-      color: var(--text-primary);
-    }
-    .confirm-modal-body {
-      font-size: 13px;
-      line-height: 1.7;
-      color: var(--text-sec);
-      white-space: pre-wrap;
-    }
-    .confirm-modal-preview {
-      max-height: 180px;
-      overflow: auto;
-      background: rgba(0,0,0,0.34);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px 13px;
-      font-family: 'Consolas', 'Fira Code', monospace;
-      font-size: 12px;
-      line-height: 1.55;
-      color: #a8c4ff;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .confirm-modal-status {
-      min-height: 18px;
-      font-size: 12px;
-      color: var(--text-muted);
-    }
-    .confirm-modal-status.ok { color: var(--green); }
-    .confirm-modal-status.err { color: var(--red); }
-    .confirm-modal-actions {
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
-    }
-    .confirm-modal-btn {
-      border-radius: 10px;
-      padding: 9px 14px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      border: 1px solid var(--border);
-      transition: border-color 0.15s, background 0.15s, color 0.15s, opacity 0.15s;
-    }
-    .confirm-modal-btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-    .confirm-modal-btn.secondary {
-      background: transparent;
-      color: var(--text-sec);
-    }
-    .confirm-modal-btn.secondary:hover:not(:disabled) {
-      border-color: var(--text-sec);
-      color: var(--text-primary);
-    }
-    .confirm-modal-btn.primary {
-      background: var(--blue);
-      border-color: rgba(42,92,255,0.7);
-      color: #fff;
-      box-shadow: 0 0 18px var(--blue-glow);
-    }
-    .confirm-modal-btn.primary:hover:not(:disabled) {
-      background: var(--blue-dim);
-    }
   </style>
 </head>
 <body>
@@ -659,9 +569,8 @@
     </div>
 
     <div class="new-session-row">
-      <button class="new-session-btn" data-profile="chat" type="button" aria-label="New chat session" title="New Chat Session">💬</button>
-      <button class="new-session-btn" data-profile="reflection" type="button" aria-label="New reflection session" title="New Reflection Session">✦</button>
-      <button class="new-session-btn" data-profile="homelab" type="button" aria-label="New homelab session" title="New Homelab Session">🛠</button>
+      <button class="new-session-btn" data-profile="ollama-local" type="button" aria-label="New Ollama local session" title="New Ollama Local Session">🖥</button>
+      <button class="new-session-btn" data-profile="ollama-cloud" type="button" aria-label="New Ollama cloud session" title="New Ollama Cloud Session">☁</button>
     </div>
 
     <div class="sidebar-section-label">Sessions</div>
@@ -677,11 +586,11 @@
         </div>
         <div class="agent-status-row">
           <span class="agent-status-label">Provider</span>
-          <span class="agent-status-value" id="provider-display">AI Homelab</span>
+          <span class="agent-status-value" id="provider-display">Ollama Local</span>
         </div>
         <div class="agent-status-row">
           <span class="agent-status-label">Model</span>
-          <span class="agent-status-value" id="model-display">gemma4:e4b</span>
+          <span class="agent-status-value" id="model-display">—</span>
         </div>
         <div class="agent-status-row">
           <span class="agent-status-label">Tools</span>
@@ -699,12 +608,12 @@
       <!-- Settings panel (collapsed by default) -->
       <div class="settings-panel" id="settings-panel">
         <div class="setting-row">
-          <label>Backend</label>
+          <label>Provider</label>
           <select id="cfg-provider"></select>
         </div>
         <div class="setting-row">
           <label>Model</label>
-          <input type="text" id="cfg-model" placeholder="gemma4:e4b" />
+          <input type="text" id="cfg-model" placeholder="Enter model name" />
         </div>
         <div class="setting-row">
           <label>System Prompt</label>
@@ -712,19 +621,11 @@
         </div>
         <div class="setting-row">
           <label>Base URL</label>
-          <input type="text" id="cfg-baseurl" placeholder="http://host:11434" />
+          <input type="text" id="cfg-baseurl" placeholder="http://host:11434/v1" />
         </div>
         <div class="setting-row">
           <label>Bearer API Key</label>
           <input type="password" id="cfg-apikey" placeholder="Optional unless required by provider" />
-        </div>
-        <div class="setting-row">
-          <label>Reflection Webhook URL</label>
-          <input type="text" id="cfg-reflection-webhook-url" placeholder="https://your-n8n-host/webhook/your-id" />
-        </div>
-        <div class="setting-row">
-          <label>Reflection Token</label>
-          <input type="password" id="cfg-reflection-token" placeholder="Shared secret for reflection saves" />
         </div>
         <div class="setting-row-inline">
           <label>Enable PlanManager MCP</label>
@@ -780,7 +681,7 @@
       </div>
       <div style="display:flex; align-items:center; gap:10px;">
         <select id="session-profile" style="background: var(--panel-2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 8px 12px; font-size: 12px;"></select>
-        <div class="model-badge" id="model-badge">gemma4:e4b</div>
+        <div class="model-badge" id="model-badge">—</div>
       </div>
     </div>
 
@@ -791,8 +692,8 @@
       <div class="welcome-card" id="welcome-msg">
         <div class="welcome-icon">A</div>
         <h2>AgentDesk</h2>
-        <p>Connected to your homelab MCP agent.<br>
-           Ask it to run checks, inspect services, or perform tasks on your cluster.</p>
+        <p>Choose either Ollama Local or Ollama Cloud.<br>
+           Each session keeps its own endpoint, model, and attached MCP tools.</p>
       </div>
 
     </div>
@@ -804,7 +705,7 @@
           <div class="tool-chip">@ File</div>
           <div class="tool-chip">⚙ Tools</div>
         </div>
-        <textarea id="user-input" placeholder="Ask the agent to inspect, run, or reason about your homelab…"></textarea>
+        <textarea id="user-input" placeholder="Ask the agent something, or use /tool for a direct MCP tool run…"></textarea>
         <div class="input-footer">
           <div class="input-status">
             <span class="input-hint">⏎ Send &nbsp;·&nbsp; Shift+⏎ Newline</span>
@@ -832,19 +733,6 @@
 
   </div><!-- /main -->
 </div><!-- /shell -->
-
-<div class="confirm-modal-backdrop" id="confirm-modal-backdrop" aria-hidden="true">
-  <div class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
-    <div class="confirm-modal-title" id="confirm-modal-title">Save Reflection?</div>
-    <div class="confirm-modal-body" id="confirm-modal-body">This reflection payload is ready to save.</div>
-    <pre class="confirm-modal-preview" id="confirm-modal-preview"></pre>
-    <div class="confirm-modal-status" id="confirm-modal-status"></div>
-    <div class="confirm-modal-actions">
-      <button class="confirm-modal-btn secondary" id="confirm-modal-cancel" type="button">Not yet</button>
-      <button class="confirm-modal-btn primary" id="confirm-modal-confirm" type="button">Save</button>
-    </div>
-  </div>
-</div>
 
 <script src="node_modules/marked/lib/marked.umd.js"></script>
 <script src="renderer.js"></script>

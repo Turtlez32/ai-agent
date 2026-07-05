@@ -31,6 +31,44 @@ class DiscoveredTool:
     input_schema: dict[str, Any]
 
 
+def _extract_text_summary(result: dict[str, Any], fallback: str) -> str:
+    content = result.get("content")
+    if isinstance(content, list):
+        for item in content:
+            if not isinstance(item, dict):
+                continue
+            text = item.get("text")
+            if isinstance(text, str) and text.strip():
+                return text.strip()
+    return fallback
+
+
+def normalize_tool_result(result: dict[str, Any], fallback_summary: str) -> dict[str, Any]:
+    if not isinstance(result, dict):
+        return {
+            "ok": True,
+            "summary": fallback_summary,
+            "data": result,
+            "error": None,
+        }
+
+    if "ok" in result:
+        normalized = dict(result)
+        normalized.setdefault("summary", fallback_summary)
+        normalized.setdefault("data", None)
+        normalized.setdefault("error", None)
+        return normalized
+
+    summary = _extract_text_summary(result, fallback_summary)
+    is_error = bool(result.get("isError", False))
+    return {
+        "ok": not is_error,
+        "summary": summary,
+        "data": result.get("structuredContent", result),
+        "error": None if not is_error else {"type": "mcp_tool_error", "message": summary},
+    }
+
+
 def _decode_mcp_body(body: bytes, content_type: str) -> dict[str, Any]:
     text = body.decode("utf-8", errors="replace").strip()
     if not text:
@@ -282,17 +320,26 @@ class RemoteMCPAdapter:
             if not server or not server.configured:
                 raise MCPClientError(f"MCP server '{tool.server_name}' is not configured.")
             result = StreamableHTTPMCPClient(server).call_tool(tool.remote_name, arguments)
+            fallback_summary = f"{tool.remote_name} completed successfully."
             if isinstance(result.get("structuredContent"), dict):
-                return result["structuredContent"]
+                return normalize_tool_result(result, fallback_summary)
             content = result.get("content")
             if isinstance(content, list) and len(content) == 1 and isinstance(content[0], dict):
                 text = content[0].get("text")
                 if isinstance(text, str):
                     try:
-                        return json.loads(text)
+                        parsed_text = json.loads(text)
+                        if isinstance(parsed_text, dict):
+                            return normalize_tool_result(parsed_text, text.strip() or fallback_summary)
+                        return {
+                            "ok": True,
+                            "summary": text.strip() or fallback_summary,
+                            "data": parsed_text,
+                            "error": None,
+                        }
                     except json.JSONDecodeError:
-                        return {"ok": not result.get("isError", False), "summary": text, "data": result}
-            return result
+                        return normalize_tool_result(result, text.strip() or fallback_summary)
+            return normalize_tool_result(result, fallback_summary)
 
         return call_remote_tool
 

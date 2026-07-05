@@ -4,7 +4,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from daily_reflection_tool import save_daily_reflection
 from mcp_config import get_mcp_status
 from remote_mcp_adapter import REMOTE_MCP_ADAPTER
 
@@ -13,6 +12,7 @@ from homelab_agent import (
     DEFAULT_MAX_ITERATIONS,
     DEFAULT_MODEL,
     DEFAULT_PROFILE,
+    execute_named_tool,
     fetch_models,
     list_tools_for_profile,
     normalize_conversation_messages,
@@ -91,8 +91,8 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             self._handle_test_connection()
             return
 
-        if self.path == "/reflection/save":
-            self._handle_reflection_save()
+        if self.path == "/tools/run":
+            self._handle_tool_run()
             return
 
         if self.path == "/chat/stream":
@@ -270,33 +270,52 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
             },
         )
 
-    def _handle_reflection_save(self) -> None:
+    def _handle_tool_run(self) -> None:
         try:
             payload = self._read_json_body()
         except ValueError as exc:
             self._write_json(400, {"ok": False, "error": {"message": str(exc)}})
             return
 
-        journal_json_value = payload.get("journal_json")
-        payload_value = payload.get("payload")
-
-        if isinstance(journal_json_value, str) and journal_json_value.strip():
-            journal_json = journal_json_value
-        elif isinstance(payload_value, dict):
-            journal_json = json.dumps(payload_value)
-        else:
+        tool_name = str(payload.get("tool_name") or "").strip()
+        if not tool_name:
             self._write_json(
                 400,
-                {
-                    "ok": False,
-                    "error": {"message": "Request body must include a non-empty 'journal_json' string or 'payload' object."},
-                },
+                {"ok": False, "error": {"message": "Request body must include a non-empty 'tool_name' string."}},
             )
             return
 
-        result = save_daily_reflection(journal_json)
-        status_code = 200 if result.get("ok") else 400
-        self._write_json(status_code, result)
+        raw_arguments = payload.get("arguments", {})
+        if raw_arguments is None:
+            raw_arguments = {}
+        if not isinstance(raw_arguments, (dict, str)):
+            self._write_json(
+                400,
+                {"ok": False, "error": {"message": "Request body 'arguments' must be an object or JSON string."}},
+            )
+            return
+
+        profile = normalize_profile(payload.get("profile") or DEFAULT_PROFILE)
+        executed_tool_name, result = execute_named_tool(tool_name, raw_arguments, profile=profile)
+        summary = str(result.get("summary") or f"Tool '{executed_tool_name}' completed.").strip()
+        tool_event = {
+            "tool_name": executed_tool_name,
+            "display_name": executed_tool_name.replace("_", " ").upper(),
+            "result": result,
+            "summary": summary,
+            "ok": bool(result.get("ok")),
+        }
+        self._write_json(
+            200 if result.get("ok") else 400,
+            {
+                "ok": bool(result.get("ok")),
+                "profile": profile,
+                "tool_name": executed_tool_name,
+                "summary": summary,
+                "result": result,
+                "tool_event": tool_event,
+            },
+        )
 
     def _read_json_body(self) -> dict[str, Any]:
         content_length = self.headers.get("Content-Length")

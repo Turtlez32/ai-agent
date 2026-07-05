@@ -13,12 +13,12 @@ DEFAULT_SERVERS: dict[str, dict[str, Any]] = {
     "planmanager": {
         "enabled": False,
         "url": "https://plans.turtlez.au/api/mcp",
-        "profiles": ["chat"],
+        "profiles": ["ollama-local", "ollama-cloud"],
     },
     "homelab": {
         "enabled": False,
         "url": "http://10.3.40.23:8000/mcp",
-        "profiles": ["homelab"],
+        "profiles": ["ollama-local", "ollama-cloud"],
     },
 }
 SERVER_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -85,7 +85,7 @@ def load_mcp_config(
     environ: dict[str, str] | None = None,
 ) -> dict[str, MCPServerConfig]:
     path_value = config_path or os.environ.get("AGENTDESK_MCP_CONFIG", "")
-    raw_config = default_mcp_config()
+    raw_config: dict[str, Any] = {}
 
     if path_value:
         path = Path(path_value).expanduser()
@@ -97,9 +97,13 @@ def load_mcp_config(
             raise ValueError("MCP configuration must be a JSON object.")
         raw_config = loaded or raw_config
 
-    raw_servers = raw_config.get("servers", {})
-    if not isinstance(raw_servers, dict):
+    loaded_servers = raw_config.get("servers", {})
+    if loaded_servers and not isinstance(loaded_servers, dict):
         raise ValueError("MCP configuration 'servers' must be an object.")
+    raw_servers = {
+        **default_mcp_config()["servers"],
+        **(loaded_servers or {}),
+    }
 
     env = environ if environ is not None else os.environ
     secrets = _load_secrets(env)
@@ -109,8 +113,12 @@ def load_mcp_config(
         if not isinstance(raw_server, dict):
             raise ValueError(f"MCP server '{name}' must be an object.")
 
-        raw_profiles = raw_server.get("profiles", ["chat"])
-        if not isinstance(raw_profiles, list) or not raw_profiles:
+        default_profiles = DEFAULT_SERVERS.get(name, {}).get("profiles", [])
+        saved_profiles = raw_server.get("profiles", [])
+        if not isinstance(saved_profiles, list):
+            raise ValueError(f"MCP server '{name}' must define at least one profile.")
+        raw_profiles = [*default_profiles, *saved_profiles]
+        if not raw_profiles:
             raise ValueError(f"MCP server '{name}' must define at least one profile.")
         profiles = tuple(
             dict.fromkeys(str(profile).strip().lower() for profile in raw_profiles if str(profile).strip())
