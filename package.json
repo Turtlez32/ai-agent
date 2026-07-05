@@ -51,5 +51,8 @@
   },
   "dependencies": {
     "marked": "^18.0.4"
+  },
+  "allowScripts": {
+    "electron@31.7.7": true
   }
 }
