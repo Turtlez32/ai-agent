@@ -356,6 +356,16 @@ let isEditingSessionTitle = false
 let appSecrets = {
   reflectionWebhookUrl: '',
   reflectionToken: '',
+  planManagerToken: '',
+}
+let mcpConfig = {
+  servers: {
+    planmanager: {
+      enabled: false,
+      url: 'https://plans.turtlez.au/api/mcp',
+      token_env: 'PLANMANAGER_MCP_TOKEN',
+    },
+  },
 }
 let reflectionConfirmState = {
   open: false,
@@ -397,6 +407,9 @@ const baseUrlInput    = document.getElementById('cfg-baseurl')
 const apiKeyInput     = document.getElementById('cfg-apikey')
 const reflectionWebhookUrlInput = document.getElementById('cfg-reflection-webhook-url')
 const reflectionTokenInput = document.getElementById('cfg-reflection-token')
+const planManagerEnabledInput = document.getElementById('cfg-planmanager-enabled')
+const planManagerUrlInput = document.getElementById('cfg-planmanager-url')
+const planManagerTokenInput = document.getElementById('cfg-planmanager-token')
 const testConnectionBtn = document.getElementById('test-connection-btn')
 const testConnectionStatusEl = document.getElementById('test-connection-status')
 const thinkInput      = document.getElementById('cfg-think')
@@ -1542,6 +1555,9 @@ function refreshProviderSettingsUI () {
   apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
   reflectionWebhookUrlInput.value = appSecrets.reflectionWebhookUrl || ''
   reflectionTokenInput.value = appSecrets.reflectionToken || ''
+  planManagerEnabledInput.checked = Boolean(mcpConfig?.servers?.planmanager?.enabled)
+  planManagerUrlInput.value = mcpConfig?.servers?.planmanager?.url || 'https://plans.turtlez.au/api/mcp'
+  planManagerTokenInput.value = appSecrets.planManagerToken || ''
   apiKeyInput.placeholder = provider.requiresApiKey
     ? 'Required for this provider'
     : 'Optional unless required by provider'
@@ -1596,6 +1612,30 @@ async function saveReflectionSettings () {
     setConnectivityStatus('Reflection save settings updated', 'ok')
   } catch (err) {
     console.error('Failed to save reflection settings', err)
+    setConnectivityStatus(err.message, 'err')
+  }
+}
+
+async function savePlanManagerSettings () {
+  const nextToken = planManagerTokenInput.value.trim()
+  const nextConfig = {
+    servers: {
+      planmanager: {
+        enabled: planManagerEnabledInput.checked,
+        url: planManagerUrlInput.value.trim() || 'https://plans.turtlez.au/api/mcp',
+        token_env: 'PLANMANAGER_MCP_TOKEN',
+      },
+    },
+  }
+
+  try {
+    mcpConfig = await window.electronAPI.saveMcpConfig(nextConfig)
+    await window.electronAPI.saveAppSecret('planmanager_mcp_token', nextToken)
+    appSecrets.planManagerToken = nextToken
+    await window.electronAPI.restartBackend()
+    setConnectivityStatus('PlanManager MCP settings updated', 'ok')
+  } catch (err) {
+    console.error('Failed to save PlanManager MCP settings', err)
     setConnectivityStatus(err.message, 'err')
   }
 }
@@ -1692,6 +1732,9 @@ baseUrlInput.addEventListener('change', applyConfig)
 apiKeyInput.addEventListener('change', applyConfig)
 reflectionWebhookUrlInput.addEventListener('change', () => { void saveReflectionSettings() })
 reflectionTokenInput.addEventListener('change', () => { void saveReflectionSettings() })
+planManagerEnabledInput.addEventListener('change', () => { void savePlanManagerSettings() })
+planManagerUrlInput.addEventListener('change', () => { void savePlanManagerSettings() })
+planManagerTokenInput.addEventListener('change', () => { void savePlanManagerSettings() })
 maxIterInput.addEventListener('change', applyConfig)
 thinkInput.addEventListener('change', applyConfig)
 testConnectionBtn.addEventListener('click', () => { void testConnection() })
@@ -1812,6 +1855,8 @@ async function init () {
   try {
     appSecrets.reflectionWebhookUrl = await window.electronAPI.loadAppSecret('daily_reflection_webhook_url') || ''
     appSecrets.reflectionToken = await window.electronAPI.loadAppSecret('daily_reflection_token') || ''
+    appSecrets.planManagerToken = await window.electronAPI.loadAppSecret('planmanager_mcp_token') || ''
+    mcpConfig = await window.electronAPI.loadMcpConfig()
   } catch (err) {
     console.error('Failed to load reflection save settings', err)
     setConnectivityStatus(err.message, 'err')

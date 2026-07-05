@@ -31,6 +31,7 @@
         "to": "python",
         "filter": [
           "*.py",
+          "mcp_config.py",
           "homelab_config.json",
           "homelab_config.example.json",
           "requirements-mcp.txt"

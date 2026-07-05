@@ -14,6 +14,17 @@ let pollTimer     = null
 let backendOnline = false
 let storageFile   = null
 let secretsFile   = null
+let mcpConfigFile = null
+
+const DEFAULT_MCP_CONFIG = {
+  servers: {
+    planmanager: {
+      enabled: false,
+      url: 'https://plans.turtlez.au/api/mcp',
+      token_env: 'PLANMANAGER_MCP_TOKEN',
+    },
+  },
+}
 
 const DEFAULT_PERSISTED_STATE = {
   sessions: [],
@@ -60,6 +71,54 @@ function getStorageFilePath () {
 
 function getSecretsFilePath () {
   return path.join(app.getPath('userData'), 'agentdesk-secrets.json')
+}
+
+function getMcpConfigFilePath () {
+  return path.join(app.getPath('userData'), 'agentdesk-mcp.json')
+}
+
+function normalizeMcpConfig (rawConfig) {
+  const rawPlanManager = rawConfig?.servers?.planmanager || {}
+  const rawUrl = String(rawPlanManager.url || DEFAULT_MCP_CONFIG.servers.planmanager.url).trim()
+  let parsedUrl
+  try {
+    parsedUrl = new URL(rawUrl)
+  } catch {
+    throw new Error('PlanManager MCP URL must be an absolute HTTP or HTTPS URL.')
+  }
+  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+    throw new Error('PlanManager MCP URL must use HTTP or HTTPS.')
+  }
+
+  return {
+    servers: {
+      planmanager: {
+        enabled: Boolean(rawPlanManager.enabled),
+        url: rawUrl.replace(/\/+$/, ''),
+        token_env: 'PLANMANAGER_MCP_TOKEN',
+      },
+    },
+  }
+}
+
+async function loadMcpConfig () {
+  try {
+    const raw = await fs.readFile(mcpConfigFile, 'utf8')
+    return normalizeMcpConfig(JSON.parse(raw))
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
+    return { ...DEFAULT_MCP_CONFIG }
+  }
+}
+
+async function saveMcpConfig (config) {
+  const normalized = normalizeMcpConfig(config)
+  await fs.mkdir(path.dirname(mcpConfigFile), { recursive: true })
+  const tmpFile = `${mcpConfigFile}.tmp`
+  await fs.writeFile(tmpFile, JSON.stringify(normalized, null, 2), { encoding: 'utf8', mode: 0o600 })
+  await fs.rename(tmpFile, mcpConfigFile)
+  await fs.chmod(mcpConfigFile, 0o600)
+  return normalized
 }
 
 async function loadPersistedState () {
@@ -214,6 +273,9 @@ async function spawnApi () {
   const homelabConfig = resolveHomelabConfig()
   const reflectionWebhookUrl = await loadAppSecret('daily_reflection_webhook_url')
   const reflectionToken = await loadAppSecret('daily_reflection_token')
+  const planManagerToken = await loadAppSecret('planmanager_mcp_token')
+  const mcpConfig = await loadMcpConfig()
+  await saveMcpConfig(mcpConfig)
 
   apiProcess = spawn(pythonBin, [
     apiScript,
@@ -225,6 +287,8 @@ async function spawnApi () {
       HOMELAB_CONFIG: homelabConfig,
       DAILY_REFLECTION_WEBHOOK_URL: reflectionWebhookUrl || process.env.DAILY_REFLECTION_WEBHOOK_URL || '',
       DAILY_REFLECTION_TOKEN: reflectionToken || process.env.DAILY_REFLECTION_TOKEN || '',
+      AGENTDESK_MCP_CONFIG: mcpConfigFile,
+      PLANMANAGER_MCP_TOKEN: planManagerToken || process.env.PLANMANAGER_MCP_TOKEN || '',
     },
   })
 
@@ -285,6 +349,7 @@ async function pollHealth () {
 app.whenReady().then(() => {
   storageFile = getStorageFilePath()
   secretsFile = getSecretsFilePath()
+  mcpConfigFile = getMcpConfigFilePath()
 
   ipcMain.handle('storage:load-sessions', async () => loadPersistedState())
   ipcMain.handle('storage:save-sessions', async (_, state) => savePersistedState(state))
@@ -296,6 +361,8 @@ app.whenReady().then(() => {
   ipcMain.handle('secrets:save-app-secret', async (_, key, value) => (
     saveAppSecret(String(key || ''), String(value || ''))
   ))
+  ipcMain.handle('mcp:load-config', async () => loadMcpConfig())
+  ipcMain.handle('mcp:save-config', async (_, config) => saveMcpConfig(config))
   ipcMain.handle('backend:restart', async () => {
     await restartApi()
     return { ok: true }
