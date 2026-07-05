@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from daily_reflection_tool import save_daily_reflection
+from mcp_config import get_mcp_status
 
 from homelab_agent import (
     DEFAULT_BASE_URL,
@@ -48,6 +49,7 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": SERVER_NAME,
                     "status": "ok",
+                    "mcp": get_mcp_status(),
                 },
             )
             return

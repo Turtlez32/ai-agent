@@ -65,6 +65,14 @@ export DAILY_REFLECTION_WEBHOOK_URL="https://your-n8n-host/webhook/your-id"
 export DAILY_REFLECTION_TOKEN="your-shared-secret"
 ```
 
+PlanManager MCP settings are owned by AgentDesk:
+
+- non-secret server settings are written to `agentdesk-mcp.json` in Electron's `userData` directory
+- the bearer token is encrypted with Electron `safeStorage` and is never written to that JSON file
+- the Python backend receives the config path and token only in its spawned process environment
+
+The initial configuration defaults to `https://plans.turtlez.au/api/mcp` and remains disabled until enabled in Settings.
+
 Then you can run:
 
 ```bash

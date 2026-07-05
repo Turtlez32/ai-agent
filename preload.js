@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveProviderKey: (providerId, apiKey) => ipcRenderer.invoke('secrets:save-provider-key', providerId, apiKey),
   loadAppSecret:   (key) => ipcRenderer.invoke('secrets:load-app-secret', key),
   saveAppSecret:   (key, value) => ipcRenderer.invoke('secrets:save-app-secret', key, value),
+  loadMcpConfig:   () => ipcRenderer.invoke('mcp:load-config'),
+  saveMcpConfig:   (config) => ipcRenderer.invoke('mcp:save-config', config),
   restartBackend:  () => ipcRenderer.invoke('backend:restart'),
   notify:          (payload) => ipcRenderer.invoke('system:notify', payload),
 })
