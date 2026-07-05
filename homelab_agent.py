@@ -7,15 +7,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from homelab_mcp_server import (
-    get_homelab_config_path,
-    get_homelab_note,
-    list_homelab_checks,
-    ping_homelab,
-    run_homelab_check,
-)
 from openai_chat_stream import stream_chat_completion
 from daily_reflection_tool import save_daily_reflection
+from remote_mcp_adapter import REMOTE_MCP_ADAPTER
 
 
 DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL") or os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://127.0.0.1:1234/v1")
@@ -163,79 +157,6 @@ def search_web(query: str, categories: str | None = None, time_range: str | None
     )
 
 
-HOMELAB_TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "ping_homelab",
-            "description": "Check whether the homelab tool service is reachable.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_homelab_checks",
-            "description": "List the available allowlisted homelab checks.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_homelab_check",
-            "description": "Run one homelab check by name and return the structured result.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The configured homelab check name, such as server_ups or k3s_nodes.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_homelab_note",
-            "description": "Read a configured homelab note by name.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The note name, such as overview or maintenance_window.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_homelab_config_path",
-            "description": "Return the active homelab config path.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-]
-
 REFLECTION_TOOL_SCHEMAS = [
     {
         "type": "function",
@@ -271,14 +192,6 @@ CHAT_TOOL_FUNCTIONS = {
     "search_web": search_web,
 }
 
-HOMELAB_TOOL_FUNCTIONS = {
-    "ping_homelab": ping_homelab,
-    "list_homelab_checks": list_homelab_checks,
-    "run_homelab_check": run_homelab_check,
-    "get_homelab_note": get_homelab_note,
-    "get_homelab_config_path": get_homelab_config_path,
-}
-
 REFLECTION_TOOL_FUNCTIONS = {
     "save_daily_reflection": save_daily_reflection,
 }
@@ -296,8 +209,8 @@ CHAT_PROFILES = {
     },
     "homelab": {
         "label": "Homelab",
-        "tool_schemas": HOMELAB_TOOL_SCHEMAS,
-        "tool_functions": HOMELAB_TOOL_FUNCTIONS,
+        "tool_schemas": [],
+        "tool_functions": {},
     },
 }
 
@@ -338,11 +251,19 @@ def get_profile_config(profile: str | None) -> dict[str, Any]:
 
 
 def get_tool_schemas(profile: str | None) -> list[dict[str, Any]]:
-    return get_profile_config(profile)["tool_schemas"]
+    normalized = normalize_profile(profile)
+    return [
+        *get_profile_config(normalized)["tool_schemas"],
+        *REMOTE_MCP_ADAPTER.tool_schemas(normalized),
+    ]
 
 
 def get_tool_functions(profile: str | None) -> dict[str, Any]:
-    return get_profile_config(profile)["tool_functions"]
+    normalized = normalize_profile(profile)
+    return {
+        **get_profile_config(normalized)["tool_functions"],
+        **REMOTE_MCP_ADAPTER.tool_functions(normalized),
+    }
 
 
 def system_prompt(profile: str | None) -> str:

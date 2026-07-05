@@ -687,6 +687,10 @@
           <span class="agent-status-label">Tools</span>
           <span class="agent-status-value" id="tools-count">—</span>
         </div>
+        <div class="agent-status-row">
+          <span class="agent-status-label">MCP Servers</span>
+          <span class="agent-status-value" id="mcp-servers-status">—</span>
+        </div>
       </div>
 
       <!-- Settings toggle -->
@@ -733,6 +737,18 @@
         <div class="setting-row">
           <label>PlanManager Token</label>
           <input type="password" id="cfg-planmanager-token" placeholder="Stored securely by macOS" />
+        </div>
+        <div class="setting-row-inline">
+          <label>Enable Homelab MCP</label>
+          <input type="checkbox" id="cfg-homelab-mcp-enabled" />
+        </div>
+        <div class="setting-row">
+          <label>Homelab MCP URL</label>
+          <input type="text" id="cfg-homelab-mcp-url" placeholder="http://10.3.40.23:8000/mcp" />
+        </div>
+        <div class="setting-row">
+          <label>Homelab MCP Token</label>
+          <input type="password" id="cfg-homelab-mcp-token" placeholder="Stored securely by macOS" />
         </div>
         <div class="setting-row">
           <div class="setting-row-actions">

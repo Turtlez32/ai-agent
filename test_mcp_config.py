@@ -1,10 +1,10 @@
 import json
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
-from mcp_config import DEFAULT_PLANMANAGER_URL, get_mcp_status, load_mcp_config
+from mcp_config import DEFAULT_SERVERS, get_mcp_status, load_mcp_config
 
 
 class MCPConfigTests(unittest.TestCase):
@@ -15,31 +15,43 @@ class MCPConfigTests(unittest.TestCase):
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
-    def test_loads_non_secret_config_and_resolves_token_from_environment(self):
+    def test_loads_multiple_servers_and_resolves_tokens_from_secret_map(self):
         path = self.write_config({
             "servers": {
                 "planmanager": {
                     "enabled": True,
                     "url": "https://plans.turtlez.au/api/mcp/",
-                    "token_env": "PLANMANAGER_MCP_TOKEN",
-                }
+                    "profiles": ["chat"],
+                },
+                "homelab": {
+                    "enabled": True,
+                    "url": "http://10.3.40.23:8000/mcp",
+                    "profiles": ["homelab"],
+                },
             }
         })
+        environ = {
+            "AGENTDESK_MCP_SECRETS": json.dumps({
+                "planmanager": "plan-token",
+                "homelab": "home-token",
+            })
+        }
 
-        config = load_mcp_config(path, {"PLANMANAGER_MCP_TOKEN": "secret-token"})
+        config = load_mcp_config(path, environ)
 
-        server = config["planmanager"]
-        self.assertEqual(server.url, DEFAULT_PLANMANAGER_URL)
-        self.assertEqual(server.token, "secret-token")
-        self.assertTrue(server.configured)
+        self.assertEqual(config["planmanager"].url, DEFAULT_SERVERS["planmanager"]["url"])
+        self.assertEqual(config["homelab"].token, "home-token")
+        self.assertTrue(config["planmanager"].supports_profile("chat"))
+        self.assertFalse(config["planmanager"].supports_profile("homelab"))
+        self.assertTrue(config["homelab"].configured)
 
     def test_token_is_never_read_from_the_config_document(self):
         path = self.write_config({
             "servers": {
                 "planmanager": {
                     "enabled": True,
-                    "url": DEFAULT_PLANMANAGER_URL,
-                    "token_env": "PLANMANAGER_MCP_TOKEN",
+                    "url": DEFAULT_SERVERS["planmanager"]["url"],
+                    "profiles": ["chat"],
                     "token": "must-not-be-used",
                 }
             }
@@ -53,9 +65,10 @@ class MCPConfigTests(unittest.TestCase):
     def test_rejects_non_http_server_urls(self):
         path = self.write_config({
             "servers": {
-                "planmanager": {
+                "custom": {
                     "enabled": True,
                     "url": "file:///tmp/mcp.sock",
+                    "profiles": ["chat"],
                 }
             }
         })
@@ -63,13 +76,13 @@ class MCPConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "HTTP or HTTPS"):
             load_mcp_config(path, {})
 
-    def test_health_status_reports_readiness_without_exposing_token(self):
+    def test_health_status_reports_readiness_without_exposing_tokens(self):
         path = self.write_config({
             "servers": {
-                "planmanager": {
+                "custom": {
                     "enabled": True,
-                    "url": DEFAULT_PLANMANAGER_URL,
-                    "token_env": "PLANMANAGER_MCP_TOKEN",
+                    "url": "https://mcp.example.test/mcp",
+                    "profiles": ["chat", "homelab"],
                 }
             }
         })
@@ -78,14 +91,14 @@ class MCPConfigTests(unittest.TestCase):
             "os.environ",
             {
                 "AGENTDESK_MCP_CONFIG": str(path),
-                "PLANMANAGER_MCP_TOKEN": "secret-token",
+                "AGENTDESK_MCP_SECRETS": json.dumps({"custom": "secret-token"}),
             },
             clear=True,
         ):
             status = get_mcp_status()
 
-        self.assertTrue(status["servers"]["planmanager"]["ready"])
-        self.assertTrue(status["servers"]["planmanager"]["token_configured"])
+        self.assertTrue(status["servers"]["custom"]["ready"])
+        self.assertEqual(status["servers"]["custom"]["profiles"], ["chat", "homelab"])
         self.assertNotIn("secret-token", json.dumps(status))
 
 

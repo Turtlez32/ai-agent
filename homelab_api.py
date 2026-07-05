@@ -6,6 +6,7 @@ from urllib.parse import parse_qs, urlparse
 
 from daily_reflection_tool import save_daily_reflection
 from mcp_config import get_mcp_status
+from remote_mcp_adapter import REMOTE_MCP_ADAPTER
 
 from homelab_agent import (
     DEFAULT_BASE_URL,
@@ -68,6 +69,19 @@ class HomelabAPIHandler(BaseHTTPRequestHandler):
                     }
                 )
             self._write_json(200, {"ok": True, "profile": profile, "tools": tools})
+            return
+
+        if parsed.path == "/mcp/status":
+            query = parse_qs(parsed.query)
+            force = (query.get("refresh") or ["0"])[0].lower() in {"1", "true", "yes"}
+            self._write_json(
+                200,
+                {
+                    "ok": True,
+                    "configured": get_mcp_status(),
+                    "discovery": REMOTE_MCP_ADAPTER.status(force=force),
+                },
+            )
             return
 
         self._write_json(404, {"ok": False, "error": {"message": "Not found"}})

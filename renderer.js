@@ -356,14 +356,22 @@ let isEditingSessionTitle = false
 let appSecrets = {
   reflectionWebhookUrl: '',
   reflectionToken: '',
-  planManagerToken: '',
+  mcpTokens: {
+    planmanager: '',
+    homelab: '',
+  },
 }
 let mcpConfig = {
   servers: {
     planmanager: {
       enabled: false,
       url: 'https://plans.turtlez.au/api/mcp',
-      token_env: 'PLANMANAGER_MCP_TOKEN',
+      profiles: ['chat'],
+    },
+    homelab: {
+      enabled: false,
+      url: 'http://10.3.40.23:8000/mcp',
+      profiles: ['homelab'],
     },
   },
 }
@@ -391,6 +399,7 @@ const stopBtn         = document.getElementById('stop-btn')
 const newSessionBtns  = Array.from(document.querySelectorAll('.new-session-btn'))
 const agentStatusEl   = document.getElementById('agent-status-value')
 const toolsCountEl    = document.getElementById('tools-count')
+const mcpServersStatusEl = document.getElementById('mcp-servers-status')
 const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
@@ -410,6 +419,9 @@ const reflectionTokenInput = document.getElementById('cfg-reflection-token')
 const planManagerEnabledInput = document.getElementById('cfg-planmanager-enabled')
 const planManagerUrlInput = document.getElementById('cfg-planmanager-url')
 const planManagerTokenInput = document.getElementById('cfg-planmanager-token')
+const homelabMcpEnabledInput = document.getElementById('cfg-homelab-mcp-enabled')
+const homelabMcpUrlInput = document.getElementById('cfg-homelab-mcp-url')
+const homelabMcpTokenInput = document.getElementById('cfg-homelab-mcp-token')
 const testConnectionBtn = document.getElementById('test-connection-btn')
 const testConnectionStatusEl = document.getElementById('test-connection-status')
 const thinkInput      = document.getElementById('cfg-think')
@@ -1557,7 +1569,10 @@ function refreshProviderSettingsUI () {
   reflectionTokenInput.value = appSecrets.reflectionToken || ''
   planManagerEnabledInput.checked = Boolean(mcpConfig?.servers?.planmanager?.enabled)
   planManagerUrlInput.value = mcpConfig?.servers?.planmanager?.url || 'https://plans.turtlez.au/api/mcp'
-  planManagerTokenInput.value = appSecrets.planManagerToken || ''
+  planManagerTokenInput.value = appSecrets.mcpTokens.planmanager || ''
+  homelabMcpEnabledInput.checked = Boolean(mcpConfig?.servers?.homelab?.enabled)
+  homelabMcpUrlInput.value = mcpConfig?.servers?.homelab?.url || 'http://10.3.40.23:8000/mcp'
+  homelabMcpTokenInput.value = appSecrets.mcpTokens.homelab || ''
   apiKeyInput.placeholder = provider.requiresApiKey
     ? 'Required for this provider'
     : 'Optional unless required by provider'
@@ -1616,26 +1631,35 @@ async function saveReflectionSettings () {
   }
 }
 
-async function savePlanManagerSettings () {
-  const nextToken = planManagerTokenInput.value.trim()
+async function saveMcpSettings () {
+  const planManagerToken = planManagerTokenInput.value.trim()
+  const homelabToken = homelabMcpTokenInput.value.trim()
   const nextConfig = {
     servers: {
+      ...(mcpConfig?.servers || {}),
       planmanager: {
         enabled: planManagerEnabledInput.checked,
         url: planManagerUrlInput.value.trim() || 'https://plans.turtlez.au/api/mcp',
-        token_env: 'PLANMANAGER_MCP_TOKEN',
+        profiles: ['chat'],
+      },
+      homelab: {
+        enabled: homelabMcpEnabledInput.checked,
+        url: homelabMcpUrlInput.value.trim() || 'http://10.3.40.23:8000/mcp',
+        profiles: ['homelab'],
       },
     },
   }
 
   try {
     mcpConfig = await window.electronAPI.saveMcpConfig(nextConfig)
-    await window.electronAPI.saveAppSecret('planmanager_mcp_token', nextToken)
-    appSecrets.planManagerToken = nextToken
+    await window.electronAPI.saveAppSecret('mcp_server_planmanager_token', planManagerToken)
+    await window.electronAPI.saveAppSecret('mcp_server_homelab_token', homelabToken)
+    appSecrets.mcpTokens.planmanager = planManagerToken
+    appSecrets.mcpTokens.homelab = homelabToken
     await window.electronAPI.restartBackend()
-    setConnectivityStatus('PlanManager MCP settings updated', 'ok')
+    setConnectivityStatus('MCP server settings updated', 'ok')
   } catch (err) {
-    console.error('Failed to save PlanManager MCP settings', err)
+    console.error('Failed to save MCP server settings', err)
     setConnectivityStatus(err.message, 'err')
   }
 }
@@ -1732,9 +1756,12 @@ baseUrlInput.addEventListener('change', applyConfig)
 apiKeyInput.addEventListener('change', applyConfig)
 reflectionWebhookUrlInput.addEventListener('change', () => { void saveReflectionSettings() })
 reflectionTokenInput.addEventListener('change', () => { void saveReflectionSettings() })
-planManagerEnabledInput.addEventListener('change', () => { void savePlanManagerSettings() })
-planManagerUrlInput.addEventListener('change', () => { void savePlanManagerSettings() })
-planManagerTokenInput.addEventListener('change', () => { void savePlanManagerSettings() })
+planManagerEnabledInput.addEventListener('change', () => { void saveMcpSettings() })
+planManagerUrlInput.addEventListener('change', () => { void saveMcpSettings() })
+planManagerTokenInput.addEventListener('change', () => { void saveMcpSettings() })
+homelabMcpEnabledInput.addEventListener('change', () => { void saveMcpSettings() })
+homelabMcpUrlInput.addEventListener('change', () => { void saveMcpSettings() })
+homelabMcpTokenInput.addEventListener('change', () => { void saveMcpSettings() })
 maxIterInput.addEventListener('change', applyConfig)
 thinkInput.addEventListener('change', applyConfig)
 testConnectionBtn.addEventListener('click', () => { void testConnection() })
@@ -1746,6 +1773,7 @@ window.electronAPI.onBackendStatus(({ status }) => {
     agentStatusEl.textContent  = '● Connected'
     agentStatusEl.className    = 'agent-status-value live'
     void loadToolsCount()
+    void loadMcpStatus()
   } else if (status === 'connecting') {
     agentStatusEl.textContent  = '◌ Connecting…'
     agentStatusEl.className    = 'agent-status-value warn'
@@ -1766,6 +1794,29 @@ async function loadToolsCount () {
     toolsCountEl.textContent = `${n} active`
   } catch {
     toolsCountEl.textContent = 'unavailable'
+  }
+}
+
+async function loadMcpStatus () {
+  try {
+    const res = await fetch(`${API_BASE}/mcp/status`)
+    const data = await res.json()
+    const connected = Object.keys(data?.discovery?.capabilities || {})
+    const errors = Object.keys(data?.discovery?.errors || {})
+    if (errors.length) {
+      mcpServersStatusEl.textContent = `${connected.length} live · ${errors.length} error`
+      mcpServersStatusEl.className = 'agent-status-value warn'
+      mcpServersStatusEl.title = errors
+        .map(name => `${name}: ${data.discovery.errors[name]}`)
+        .join('\n')
+      return
+    }
+    mcpServersStatusEl.textContent = `${connected.length} connected`
+    mcpServersStatusEl.className = connected.length ? 'agent-status-value live' : 'agent-status-value'
+    mcpServersStatusEl.title = connected.join(', ')
+  } catch {
+    mcpServersStatusEl.textContent = 'unavailable'
+    mcpServersStatusEl.className = 'agent-status-value dead'
   }
 }
 
@@ -1855,7 +1906,12 @@ async function init () {
   try {
     appSecrets.reflectionWebhookUrl = await window.electronAPI.loadAppSecret('daily_reflection_webhook_url') || ''
     appSecrets.reflectionToken = await window.electronAPI.loadAppSecret('daily_reflection_token') || ''
-    appSecrets.planManagerToken = await window.electronAPI.loadAppSecret('planmanager_mcp_token') || ''
+    appSecrets.mcpTokens.planmanager = (
+      await window.electronAPI.loadAppSecret('mcp_server_planmanager_token') ||
+      await window.electronAPI.loadAppSecret('planmanager_mcp_token') ||
+      ''
+    )
+    appSecrets.mcpTokens.homelab = await window.electronAPI.loadAppSecret('mcp_server_homelab_token') || ''
     mcpConfig = await window.electronAPI.loadMcpConfig()
   } catch (err) {
     console.error('Failed to load reflection save settings', err)

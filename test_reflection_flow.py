@@ -1,17 +1,7 @@
 import json
-import sys
-import types
 import unittest
 
 from daily_reflection_tool import _validate_reflection_payload
-
-homelab_mcp_server_stub = types.ModuleType("homelab_mcp_server")
-homelab_mcp_server_stub.get_homelab_config_path = lambda: {}
-homelab_mcp_server_stub.get_homelab_note = lambda name: {}
-homelab_mcp_server_stub.list_homelab_checks = lambda: {}
-homelab_mcp_server_stub.ping_homelab = lambda: {}
-homelab_mcp_server_stub.run_homelab_check = lambda name: {}
-sys.modules.setdefault("homelab_mcp_server", homelab_mcp_server_stub)
 
 import homelab_agent
 from homelab_agent import (
