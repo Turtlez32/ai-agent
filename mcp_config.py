@@ -2,14 +2,26 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 
-DEFAULT_PLANMANAGER_URL = "https://plans.turtlez.au/api/mcp"
-DEFAULT_TOKEN_ENV = "PLANMANAGER_MCP_TOKEN"
+DEFAULT_SERVERS: dict[str, dict[str, Any]] = {
+    "planmanager": {
+        "enabled": False,
+        "url": "https://plans.turtlez.au/api/mcp",
+        "profiles": ["ollama-local", "ollama-cloud"],
+    },
+    "homelab": {
+        "enabled": False,
+        "url": "http://10.3.40.23:8000/mcp",
+        "profiles": ["ollama-local", "ollama-cloud"],
+    },
+}
+SERVER_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 @dataclass(frozen=True)
@@ -17,24 +29,37 @@ class MCPServerConfig:
     name: str
     url: str
     enabled: bool
-    token_env: str
+    profiles: tuple[str, ...]
     token: str
 
     @property
     def configured(self) -> bool:
         return self.enabled and bool(self.url and self.token)
 
+    def supports_profile(self, profile: str) -> bool:
+        return self.enabled and ("*" in self.profiles or profile in self.profiles)
+
 
 def default_mcp_config() -> dict[str, Any]:
     return {
         "servers": {
-            "planmanager": {
-                "enabled": False,
-                "url": DEFAULT_PLANMANAGER_URL,
-                "token_env": DEFAULT_TOKEN_ENV,
+            name: {
+                "enabled": server["enabled"],
+                "url": server["url"],
+                "profiles": list(server["profiles"]),
             }
+            for name, server in DEFAULT_SERVERS.items()
         }
     }
+
+
+def _validate_server_name(value: Any) -> str:
+    name = str(value or "").strip().lower()
+    if not SERVER_NAME_PATTERN.fullmatch(name):
+        raise ValueError(
+            "MCP server names must use lowercase letters, numbers, underscores, or hyphens."
+        )
+    return name
 
 
 def _validate_server_url(value: Any) -> str:
@@ -45,12 +70,22 @@ def _validate_server_url(value: Any) -> str:
     return url
 
 
+def _load_secrets(environ: dict[str, str]) -> dict[str, str]:
+    raw_secrets = environ.get("AGENTDESK_MCP_SECRETS", "").strip()
+    if not raw_secrets:
+        return {}
+    parsed = json.loads(raw_secrets)
+    if not isinstance(parsed, dict):
+        raise ValueError("AGENTDESK_MCP_SECRETS must contain a JSON object.")
+    return {str(key): str(value or "").strip() for key, value in parsed.items()}
+
+
 def load_mcp_config(
     config_path: str | os.PathLike[str] | None = None,
     environ: dict[str, str] | None = None,
 ) -> dict[str, MCPServerConfig]:
     path_value = config_path or os.environ.get("AGENTDESK_MCP_CONFIG", "")
-    raw_config = default_mcp_config()
+    raw_config: dict[str, Any] = {}
 
     if path_value:
         path = Path(path_value).expanduser()
@@ -62,26 +97,47 @@ def load_mcp_config(
             raise ValueError("MCP configuration must be a JSON object.")
         raw_config = loaded or raw_config
 
-    raw_servers = raw_config.get("servers", {})
-    if not isinstance(raw_servers, dict):
+    loaded_servers = raw_config.get("servers", {})
+    if loaded_servers and not isinstance(loaded_servers, dict):
         raise ValueError("MCP configuration 'servers' must be an object.")
+    raw_servers = {
+        **default_mcp_config()["servers"],
+        **(loaded_servers or {}),
+    }
 
     env = environ if environ is not None else os.environ
+    secrets = _load_secrets(env)
     servers: dict[str, MCPServerConfig] = {}
-    for name, raw_server in raw_servers.items():
+    for raw_name, raw_server in raw_servers.items():
+        name = _validate_server_name(raw_name)
         if not isinstance(raw_server, dict):
             raise ValueError(f"MCP server '{name}' must be an object.")
 
-        token_env = str(raw_server.get("token_env") or DEFAULT_TOKEN_ENV).strip()
-        if not token_env:
-            raise ValueError(f"MCP server '{name}' must define token_env.")
+        default_profiles = DEFAULT_SERVERS.get(name, {}).get("profiles", [])
+        saved_profiles = raw_server.get("profiles", [])
+        if not isinstance(saved_profiles, list):
+            raise ValueError(f"MCP server '{name}' must define at least one profile.")
+        raw_profiles = [*default_profiles, *saved_profiles]
+        if not raw_profiles:
+            raise ValueError(f"MCP server '{name}' must define at least one profile.")
+        profiles = tuple(
+            dict.fromkeys(str(profile).strip().lower() for profile in raw_profiles if str(profile).strip())
+        )
+        if not profiles:
+            raise ValueError(f"MCP server '{name}' must define at least one profile.")
 
-        servers[str(name)] = MCPServerConfig(
-            name=str(name),
-            url=_validate_server_url(raw_server.get("url") or DEFAULT_PLANMANAGER_URL),
+        legacy_token_env = str(raw_server.get("token_env") or "").strip()
+        token = secrets.get(name, "")
+        if not token and legacy_token_env:
+            token = str(env.get(legacy_token_env, "")).strip()
+
+        default_url = DEFAULT_SERVERS.get(name, {}).get("url", "")
+        servers[name] = MCPServerConfig(
+            name=name,
+            url=_validate_server_url(raw_server.get("url") or default_url),
             enabled=bool(raw_server.get("enabled", False)),
-            token_env=token_env,
-            token=str(env.get(token_env, "")).strip(),
+            profiles=profiles,
+            token=token,
         )
 
     return servers
@@ -106,6 +162,7 @@ def get_mcp_status() -> dict[str, Any]:
             name: {
                 "enabled": server.enabled,
                 "url": server.url,
+                "profiles": list(server.profiles),
                 "token_configured": bool(server.token),
                 "ready": server.configured,
             }

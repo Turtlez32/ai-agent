@@ -30,11 +30,12 @@
         "from": ".",
         "to": "python",
         "filter": [
-          "*.py",
+          "homelab_api.py",
+          "homelab_agent.py",
+          "openai_chat_stream.py",
+          "daily_reflection_tool.py",
           "mcp_config.py",
-          "homelab_config.json",
-          "homelab_config.example.json",
-          "requirements-mcp.txt"
+          "remote_mcp_adapter.py"
         ]
       }
     ],

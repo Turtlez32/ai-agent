@@ -21,7 +21,12 @@ const DEFAULT_MCP_CONFIG = {
     planmanager: {
       enabled: false,
       url: 'https://plans.turtlez.au/api/mcp',
-      token_env: 'PLANMANAGER_MCP_TOKEN',
+      profiles: ['ollama-local', 'ollama-cloud'],
+    },
+    homelab: {
+      enabled: false,
+      url: 'http://10.3.40.23:8000/mcp',
+      profiles: ['ollama-local', 'ollama-cloud'],
     },
   },
 }
@@ -55,16 +60,6 @@ function resolveApiScript () {
   return resolveAppPath('homelab_api.py')
 }
 
-function resolveHomelabConfig () {
-  const userConfig = path.join(app.getPath('userData'), 'homelab_config.json')
-  if (fsSync.existsSync(userConfig)) return userConfig
-
-  const packagedConfig = resolveAppPath('python', 'homelab_config.json')
-  if (fsSync.existsSync(packagedConfig)) return packagedConfig
-
-  return resolveAppPath('homelab_config.json')
-}
-
 function getStorageFilePath () {
   return path.join(app.getPath('userData'), 'agentdesk-sessions.json')
 }
@@ -78,36 +73,75 @@ function getMcpConfigFilePath () {
 }
 
 function normalizeMcpConfig (rawConfig) {
-  const rawPlanManager = rawConfig?.servers?.planmanager || {}
-  const rawUrl = String(rawPlanManager.url || DEFAULT_MCP_CONFIG.servers.planmanager.url).trim()
-  let parsedUrl
-  try {
-    parsedUrl = new URL(rawUrl)
-  } catch {
-    throw new Error('PlanManager MCP URL must be an absolute HTTP or HTTPS URL.')
-  }
-  if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-    throw new Error('PlanManager MCP URL must use HTTP or HTTPS.')
+  const rawServers = rawConfig?.servers && typeof rawConfig.servers === 'object'
+    ? rawConfig.servers
+    : {}
+  const servers = {}
+
+  const mergedServers = {
+    ...DEFAULT_MCP_CONFIG.servers,
+    ...rawServers,
   }
 
-  return {
-    servers: {
-      planmanager: {
-        enabled: Boolean(rawPlanManager.enabled),
-        url: rawUrl.replace(/\/+$/, ''),
-        token_env: 'PLANMANAGER_MCP_TOKEN',
-      },
-    },
+  Object.entries(mergedServers).forEach(([rawName, rawServer]) => {
+    const name = String(rawName || '').trim().toLowerCase()
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(name)) {
+      throw new Error('MCP server names must use lowercase letters, numbers, underscores, or hyphens.')
+    }
+
+    const defaults = DEFAULT_MCP_CONFIG.servers[name] || {}
+    const rawUrl = String(rawServer?.url || defaults.url || '').trim()
+    let parsedUrl
+    try {
+      parsedUrl = new URL(rawUrl)
+    } catch {
+      throw new Error(`MCP server "${name}" must use an absolute HTTP or HTTPS URL.`)
+    }
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      throw new Error(`MCP server "${name}" must use HTTP or HTTPS.`)
+    }
+
+    const defaultProfiles = Array.isArray(defaults.profiles) ? defaults.profiles : []
+    const savedProfiles = Array.isArray(rawServer?.profiles) ? rawServer.profiles : []
+    const rawProfiles = [...defaultProfiles, ...savedProfiles]
+    const profiles = [...new Set(rawProfiles.map(profile => String(profile || '').trim().toLowerCase()).filter(Boolean))]
+    if (!profiles.length) {
+      throw new Error(`MCP server "${name}" must have at least one profile.`)
+    }
+
+    servers[name] = {
+      enabled: Boolean(rawServer?.enabled),
+      url: rawUrl.replace(/\/+$/, ''),
+      profiles,
+    }
+  })
+
+  return { servers }
+}
+
+function mergeDefaultMcpServers (config) {
+  return normalizeMcpConfig(config)
+}
+
+async function loadMcpSecrets (config) {
+  const secrets = {}
+  for (const name of Object.keys(config.servers)) {
+    let token = await loadAppSecret(`mcp_server_${name}_token`)
+    if (!token && name === 'planmanager') {
+      token = await loadAppSecret('planmanager_mcp_token')
+    }
+    secrets[name] = token || ''
   }
+  return secrets
 }
 
 async function loadMcpConfig () {
   try {
     const raw = await fs.readFile(mcpConfigFile, 'utf8')
-    return normalizeMcpConfig(JSON.parse(raw))
+    return mergeDefaultMcpServers(JSON.parse(raw))
   } catch (err) {
     if (err.code !== 'ENOENT') throw err
-    return { ...DEFAULT_MCP_CONFIG }
+    return mergeDefaultMcpServers(DEFAULT_MCP_CONFIG)
   }
 }
 
@@ -270,11 +304,8 @@ function showSystemNotification ({ title, body }) {
 async function spawnApi () {
   const pythonBin = resolvePythonBin()
   const apiScript = resolveApiScript()
-  const homelabConfig = resolveHomelabConfig()
-  const reflectionWebhookUrl = await loadAppSecret('daily_reflection_webhook_url')
-  const reflectionToken = await loadAppSecret('daily_reflection_token')
-  const planManagerToken = await loadAppSecret('planmanager_mcp_token')
   const mcpConfig = await loadMcpConfig()
+  const mcpSecrets = await loadMcpSecrets(mcpConfig)
   await saveMcpConfig(mcpConfig)
 
   apiProcess = spawn(pythonBin, [
@@ -284,11 +315,8 @@ async function spawnApi () {
   ], {
     env: {
       ...process.env,
-      HOMELAB_CONFIG: homelabConfig,
-      DAILY_REFLECTION_WEBHOOK_URL: reflectionWebhookUrl || process.env.DAILY_REFLECTION_WEBHOOK_URL || '',
-      DAILY_REFLECTION_TOKEN: reflectionToken || process.env.DAILY_REFLECTION_TOKEN || '',
       AGENTDESK_MCP_CONFIG: mcpConfigFile,
-      PLANMANAGER_MCP_TOKEN: planManagerToken || process.env.PLANMANAGER_MCP_TOKEN || '',
+      AGENTDESK_MCP_SECRETS: JSON.stringify(mcpSecrets),
     },
   })
 
