@@ -1,107 +1,34 @@
-# Electron API Integration
+# AgentDesk Local Bridge
 
-This project exposes a small local HTTP API for the homelab agent in [homelab_api.py](/Users/twadmin/repo/apps/AI-Agent/homelab_api.py).
+AgentDesk uses a small Python HTTP bridge on `127.0.0.1:8765`. It connects the Electron UI to OpenAI-compatible providers and authenticated remote MCP servers.
 
-## Start the API
-
-```bash
-/opt/homebrew/bin/python3.11 /Users/twadmin/repo/apps/AI-Agent/homelab_api.py --host 127.0.0.1 --port 8765
-```
-
-The API is local-only by default and listens on:
-
-```text
-http://127.0.0.1:8765
-```
+The bridge is a client, not a homelab MCP server.
 
 ## Endpoints
 
 ### `GET /health`
 
-Use this to confirm the backend is running.
+Reports bridge and non-secret MCP configuration readiness.
 
-Example response:
+### `GET /tools?profile=<profile>`
 
-```json
-{
-  "ok": true,
-  "service": "homelab-api",
-  "status": "ok"
-}
+Returns local tools plus tools discovered from enabled MCP servers assigned to the selected profile. Remote tools are namespaced as:
+
+```text
+mcp__<server>__<remote-tool>
 ```
 
-### `GET /tools`
+### `GET /mcp/status`
 
-Returns the available homelab tools and their parameter schema.
+Returns non-secret configured readiness, discovered server capabilities, namespaced tools, and per-server discovery errors.
 
 ### `POST /chat`
 
-Send a prompt to the local homelab agent.
-
-Request body:
-
-```json
-{
-  "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
-  "model": "gemma4:e4b",
-  "base_url": "http://ai.turtleware.au:11434",
-  "api_key": "",
-  "max_iterations": 8,
-  "think": false
-}
-```
-
-Notes:
-
-- `prompt` is required
-- `model` is optional and defaults to `gemma4:e4b`
-- `base_url` is optional and can be either `http://host:11434` or `http://host:11434/v1`
-- `api_key` is optional and, when present, is sent as `Authorization: Bearer <API_KEY>`
-- `think` is optional and defaults to `false`
-- upstream provider calls still use `POST /v1/chat/completions`, but the backend now requests `stream: true` and parses SSE internally
-
-Example response:
-
-```json
-{
-  "ok": true,
-  "prompt": "Run the homelab check \"k3s_nodes\" and summarize cluster health.",
-  "model": "gemma4:e4b",
-  "base_url": "http://ai.turtleware.au:11434/v1",
-  "answer": "All 6 nodes are reported as Ready, indicating good cluster health. The cluster currently consists of 3 control-plane nodes and 3 worker nodes, running Kubernetes version v1.30.2+k3s2.",
-  "tool_events": [
-    {
-      "tool_name": "run_homelab_check",
-      "summary": "All 6 nodes are Ready. Cluster has 3 control-plane node(s) and 3 worker node(s). Kubernetes version: v1.30.2+k3s2.",
-      "ok": true,
-      "result": {
-        "ok": true,
-        "summary": "All 6 nodes are Ready. Cluster has 3 control-plane node(s) and 3 worker node(s). Kubernetes version: v1.30.2+k3s2.",
-        "data": {
-          "name": "k3s_nodes",
-          "type": "command",
-          "command": "kubectl get nodes -o wide",
-          "exit_code": 0,
-          "stdout": "...",
-          "stderr": ""
-        },
-        "error": null
-      }
-    }
-  ],
-  "model_events": [],
-  "service": "homelab-api",
-  "normalized_base_url": "http://ai.turtleware.au:11434/v1"
-}
-```
-
-When the upstream provider emits Hermes SSE progress frames, they are returned in `model_events` as lightweight records with the original payload.
+Runs one chat request through the selected provider and profile.
 
 ### `POST /chat/stream`
 
-This endpoint is intended for the Electron renderer when you want live UI updates.
-
-It accepts the same JSON body as `POST /chat`, but responds as Server-Sent Events with local events such as:
+Runs chat as Server-Sent Events. Event types include:
 
 - `status`
 - `content.delta`
@@ -110,76 +37,27 @@ It accepts the same JSON body as `POST /chat`, but responds as Server-Sent Event
 - `done`
 - `error`
 
-## Electron usage
+### `POST /test-connection`
 
-The frontend should call the API with `fetch`.
+Checks an OpenAI-compatible provider through its `/v1/models` endpoint.
 
-Session history is now persisted by the Electron main process to a JSON file in the app's `userData` directory, using the filename `agentdesk-sessions.json`. Existing renderer `localStorage` sessions are migrated on first launch after the change.
+### `POST /reflection/save`
 
-Long-running chat jobs also trigger a native OS notification on completion through Electron IPC. Notifications fire after 15 seconds for completed or failed runs, and are skipped if the app window still has focus.
+Sends a confirmed reflection payload to the configured workflow.
 
-Example renderer-side request:
+## Remote MCP lifecycle
 
-```ts
-const response = await fetch("http://127.0.0.1:8765/chat", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({
-    prompt: 'Run the homelab check "server_ups" and summarize it.',
-    model: "gemma4:e4b",
-    base_url: "http://ai.turtleware.au:11434",
-    api_key: "",
-    think: false,
-  }),
-});
+For each enabled server, the adapter:
 
-const data = await response.json();
-```
+1. Sends `initialize`.
+2. Captures the optional `MCP-Session-Id`.
+3. Sends `notifications/initialized`.
+4. Calls `tools/list` for discovery.
+5. Converts each input schema into the existing function-tool format.
+6. Calls `tools/call` when selected by the model.
 
-Recommended UI mapping:
+Bearer tokens are supplied by Electron through the spawned process environment. They are never written to the non-secret MCP configuration file or returned by health/status endpoints.
 
-- Show `answer` in the main assistant message
-- Show `tool_events[].summary` in a tool activity panel
-- Optionally surface `model_events` for provider-native progress badges such as Hermes tool-start events
-- Use `tool_events[].result.data` only for advanced inspection or developer mode
+## Failure behavior
 
-## Named providers
-
-The desktop app now includes these OpenAI-compatible providers:
-
-- `AI Homelab` at `http://ai.turtleware.au:11434`
-- `Hermes Homelab` at `http://hermes.turtleware.au:8642/v1`
-
-Hermes defaults to the `hermes-agent` model and supports bearer-token authentication.
-
-## Connectivity test
-
-`POST /test-connection` performs a provider health check by calling `GET /v1/models` with the selected base URL and bearer token.
-
-## Suggested Electron flow
-
-1. Start the Python API when the app launches.
-2. Poll `GET /health` until it returns `ok: true`.
-3. Send chat prompts to `POST /chat`.
-4. Render `answer` in the chat transcript.
-5. Optionally render tool summaries and raw tool payloads in a side panel.
-
-## Minimal spawn example
-
-Main-process example:
-
-```ts
-import { spawn } from "node:child_process";
-
-const apiProcess = spawn("/opt/homebrew/bin/python3.11", [
-  "/Users/twadmin/repo/apps/AI-Agent/homelab_api.py",
-  "--host",
-  "127.0.0.1",
-  "--port",
-  "8765",
-]);
-```
-
-If you already have another process manager, you can run the API separately and let Electron connect to it.
+An unavailable MCP server does not prevent the bridge from starting or normal chat from working. Its tools are omitted from the profile until discovery succeeds. Tool-call failures return structured error events to the UI.

@@ -3,303 +3,39 @@ from __future__ import annotations
 import json
 import os
 import re
-import urllib.parse
 import urllib.request
 from typing import Any
 
-from homelab_mcp_server import (
-    get_homelab_config_path,
-    get_homelab_note,
-    list_homelab_checks,
-    ping_homelab,
-    run_homelab_check,
-)
 from openai_chat_stream import stream_chat_completion
-from daily_reflection_tool import save_daily_reflection
+from remote_mcp_adapter import REMOTE_MCP_ADAPTER
 
 
-DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL") or os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://127.0.0.1:1234/v1")
-DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL") or os.environ.get("OLLAMA_MODEL", "local-model")
+DEFAULT_BASE_URL = os.environ.get("LM_STUDIO_BASE_URL") or os.environ.get("OLLAMA_OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+DEFAULT_MODEL = os.environ.get("LM_STUDIO_MODEL") or os.environ.get("OLLAMA_MODEL", "")
 DEFAULT_MAX_ITERATIONS = 8
-DEFAULT_PROFILE = "chat"
-DEFAULT_SEARCH_BASE_URL = os.environ.get("SEARXNG_BASE_URL", "https://search.turtleware.au").strip().rstrip("/")
-DEFAULT_SEARCH_LANGUAGE = os.environ.get("SEARXNG_LANGUAGE", "en-AU").strip() or "en-AU"
-DEFAULT_SEARCH_CATEGORY = os.environ.get("SEARXNG_CATEGORY", "general").strip() or "general"
-DEFAULT_SEARCH_RESULTS_LIMIT = 5
-
-CHAT_TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_web",
-            "description": (
-                "Search the web using the configured SearXNG instance and return a short grounded result set. "
-                "Use this for current facts, recent events, or when external verification would help."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {
-                        "type": "string",
-                        "description": "The web search query.",
-                    },
-                    "categories": {
-                        "type": "string",
-                        "description": "Optional SearXNG search category such as general, news, images, videos, science, or it.",
-                    },
-                    "time_range": {
-                        "type": "string",
-                        "description": "Optional time range filter for supported engines: day, month, or year.",
-                    },
-                },
-                "required": ["query"],
-            },
-        },
-    },
-]
-
-def success_response(summary: str, data: Any) -> dict[str, Any]:
-    return {
-        "ok": True,
-        "summary": summary,
-        "data": data,
-        "error": None,
-    }
-
-
-def error_response(summary: str, error_type: str, message: str, data: Any = None) -> dict[str, Any]:
-    return {
-        "ok": False,
-        "summary": summary,
-        "data": data,
-        "error": {
-            "type": error_type,
-            "message": message,
-        },
-    }
-
-
-def _coerce_search_results(results: Any) -> list[dict[str, Any]]:
-    normalized_results: list[dict[str, Any]] = []
-    if not isinstance(results, list):
-        return normalized_results
-
-    for raw_result in results[:DEFAULT_SEARCH_RESULTS_LIMIT]:
-        if not isinstance(raw_result, dict):
-            continue
-
-        normalized_results.append(
-            {
-                "title": str(raw_result.get("title") or "").strip(),
-                "url": str(raw_result.get("url") or "").strip(),
-                "content": str(raw_result.get("content") or raw_result.get("snippet") or "").strip(),
-                "engine": str(raw_result.get("engine") or "").strip(),
-                "category": str(raw_result.get("category") or "").strip(),
-                "publishedDate": str(raw_result.get("publishedDate") or "").strip(),
-            }
-        )
-
-    return normalized_results
-
-
-def search_web(query: str, categories: str | None = None, time_range: str | None = None) -> dict[str, Any]:
-    normalized_query = str(query or "").strip()
-    if not normalized_query:
-        return error_response(
-            summary="Search was not run because the query was blank.",
-            error_type="invalid_query",
-            message="Provide a non-empty query string.",
-        )
-
-    request_params = {
-        "q": normalized_query,
-        "format": "json",
-        "language": DEFAULT_SEARCH_LANGUAGE,
-        "categories": str(categories or DEFAULT_SEARCH_CATEGORY).strip() or DEFAULT_SEARCH_CATEGORY,
-    }
-    normalized_time_range = str(time_range or "").strip().lower()
-    if normalized_time_range in {"day", "month", "year"}:
-        request_params["time_range"] = normalized_time_range
-
-    request_url = f"{DEFAULT_SEARCH_BASE_URL}/search?{urllib.parse.urlencode(request_params)}"
-    request = urllib.request.Request(
-        request_url,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": "AI-Agent/1.0",
-        },
-        method="GET",
-    )
-
-    try:
-        with urllib.request.urlopen(request, timeout=20) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception as exc:
-        return error_response(
-            summary="Web search failed.",
-            error_type=type(exc).__name__,
-            message=str(exc),
-            data={"query": normalized_query, "url": request_url},
-        )
-
-    normalized_results = _coerce_search_results(payload.get("results"))
-    if not normalized_results:
-        return success_response(
-            summary=f'No search results found for "{normalized_query}".',
-            data={
-                "query": normalized_query,
-                "source": DEFAULT_SEARCH_BASE_URL,
-                "results": [],
-            },
-        )
-
-    return success_response(
-        summary=f'Found {len(normalized_results)} search result(s) for "{normalized_query}".',
-        data={
-            "query": normalized_query,
-            "source": DEFAULT_SEARCH_BASE_URL,
-            "results": normalized_results,
-        },
-    )
-
-
-HOMELAB_TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "ping_homelab",
-            "description": "Check whether the homelab tool service is reachable.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "list_homelab_checks",
-            "description": "List the available allowlisted homelab checks.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "run_homelab_check",
-            "description": "Run one homelab check by name and return the structured result.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The configured homelab check name, such as server_ups or k3s_nodes.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_homelab_note",
-            "description": "Read a configured homelab note by name.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The note name, such as overview or maintenance_window.",
-                    }
-                },
-                "required": ["name"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "get_homelab_config_path",
-            "description": "Return the active homelab config path.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": [],
-            },
-        },
-    },
-]
-
-REFLECTION_TOOL_SCHEMAS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "save_daily_reflection",
-            "description": (
-                "Save a completed daily reflection JSON object to the configured n8n webhook. "
-                "Use this only when the journal entry is final."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "journal_json": {
-                        "type": "string",
-                        "description": "The final Daily Reflection JSON as a plain JSON string.",
-                    },
-                    "payload": {
-                        "type": "object",
-                        "description": "The final Daily Reflection JSON as a real object. Prefer this over journal_json.",
-                    }
-                },
-                "anyOf": [
-                    {"required": ["payload"]},
-                    {"required": ["journal_json"]},
-                ],
-            },
-        },
-    },
-]
-
-
-CHAT_TOOL_FUNCTIONS = {
-    "search_web": search_web,
-}
-
-HOMELAB_TOOL_FUNCTIONS = {
-    "ping_homelab": ping_homelab,
-    "list_homelab_checks": list_homelab_checks,
-    "run_homelab_check": run_homelab_check,
-    "get_homelab_note": get_homelab_note,
-    "get_homelab_config_path": get_homelab_config_path,
-}
-
-REFLECTION_TOOL_FUNCTIONS = {
-    "save_daily_reflection": save_daily_reflection,
-}
+DEFAULT_PROFILE = "ollama-local"
 
 CHAT_PROFILES = {
-    "chat": {
-        "label": "Chat",
-        "tool_schemas": CHAT_TOOL_SCHEMAS,
-        "tool_functions": CHAT_TOOL_FUNCTIONS,
+    "ollama-local": {
+        "label": "Ollama Local",
+        "tool_schemas": [],
+        "tool_functions": {},
     },
-    "reflection": {
-        "label": "Reflection",
-        "tool_schemas": REFLECTION_TOOL_SCHEMAS,
-        "tool_functions": REFLECTION_TOOL_FUNCTIONS,
-    },
-    "homelab": {
-        "label": "Homelab",
-        "tool_schemas": HOMELAB_TOOL_SCHEMAS,
-        "tool_functions": HOMELAB_TOOL_FUNCTIONS,
+    "ollama-cloud": {
+        "label": "Ollama Cloud",
+        "tool_schemas": [],
+        "tool_functions": {},
     },
 }
+
+DEFAULT_PROFILE_PROMPT = (
+    "You are a friendly general assistant. "
+    "Use available MCP and app-provided tools whenever they help answer accurately. "
+    "If a relevant tool is available, call it instead of answering from memory. "
+    "Respond naturally to normal conversation, greetings, and questions. "
+    "Do not claim to have used tools and do not invent tool outputs. "
+    "Keep answers concise and helpful."
+)
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -326,8 +62,6 @@ def http_json_request(
 
 def normalize_profile(profile: str | None) -> str:
     key = str(profile or DEFAULT_PROFILE).strip().lower()
-    if key == "general":
-        key = "chat"
     if key in CHAT_PROFILES:
         return key
     return DEFAULT_PROFILE
@@ -338,49 +72,36 @@ def get_profile_config(profile: str | None) -> dict[str, Any]:
 
 
 def get_tool_schemas(profile: str | None) -> list[dict[str, Any]]:
-    return get_profile_config(profile)["tool_schemas"]
+    normalized = normalize_profile(profile)
+    return [
+        *get_profile_config(normalized)["tool_schemas"],
+        *REMOTE_MCP_ADAPTER.tool_schemas(normalized),
+    ]
 
 
 def get_tool_functions(profile: str | None) -> dict[str, Any]:
-    return get_profile_config(profile)["tool_functions"]
+    normalized = normalize_profile(profile)
+    return {
+        **get_profile_config(normalized)["tool_functions"],
+        **REMOTE_MCP_ADAPTER.tool_functions(normalized),
+    }
 
 
 def system_prompt(profile: str | None) -> str:
     normalized = normalize_profile(profile)
-    if normalized == "chat":
-        return (
-            "You are a friendly general assistant. "
-            "Ground all chat answers with the search_web tool before answering whenever possible. "
-            "Respond naturally to normal conversation, greetings, and questions. "
-            "Do not claim to have used tools and do not invent tool outputs. "
-            "Keep answers concise and helpful."
+    if normalized == "ollama-local":
+        return DEFAULT_PROFILE_PROMPT.replace("MCP and app-provided", "MCP and app-provided").replace(
+            "You are a friendly general assistant. ",
+            "You are a friendly general assistant. This profile is used to test a local Ollama-compatible server and its tool loop. ",
+            1,
         )
-    if normalized == "reflection":
-        return (
-            "You are a thoughtful daily reflection guide. "
-            "Run the reflection as a calm, conversational interview. "
-            "Remember and build on details the user already shared in earlier turns. "
-            "At the start, ask whether they want a guided reflection or a brain dump only if that has not already been established. "
-            "If the user answers with 'guided' or 'brain dump', treat that as the decision and immediately continue into that mode on the next reply. "
-            "Do not ask the guided-or-brain-dump question again once the user has answered it. "
-            "Ask exactly one reflective question per reply, never a grouped list or numbered batch. "
-            "After each user answer, briefly acknowledge it and then ask the next single question. "
-            "If the user asks to restart or start again, reset the reflection and begin from the first question. "
-            "Do not use tools for ordinary conversation. "
-            "Only use the save_daily_reflection tool when the user has finished the reflection "
-            "and explicitly wants the final journal entry saved. "
-            "Do not call save_daily_reflection with an empty, placeholder, or partial JSON object. "
-            "When the user asks for the final payload, output exactly one complete JSON object and no extra commentary. "
-            "Do not expose your reasoning."
+    if normalized == "ollama-cloud":
+        return DEFAULT_PROFILE_PROMPT.replace(
+            "You are a friendly general assistant. ",
+            "You are a friendly general assistant. This profile is used to test Ollama Cloud and its tool loop. ",
+            1,
         )
-    return (
-        "You are a concise homelab assistant. "
-        "Use homelab tools whenever they help answer accurately. "
-        "For greetings, acknowledgements, and simple conversation, reply normally without tools. "
-        "Do not expose your reasoning. "
-        "After tool results arrive, answer in 1-3 short sentences. "
-        "Prefer the 'summary' field from tool results when it is present."
-    )
+    return DEFAULT_PROFILE_PROMPT
 
 
 def api_chat_completion(
@@ -482,28 +203,6 @@ def summarize_tool_events(tool_events: list[dict[str, Any]]) -> str | None:
     return None
 
 
-def detect_forced_search_query(user_message: str, profile: str | None) -> str | None:
-    if normalize_profile(profile) != "chat":
-        return None
-
-    text = str(user_message or "").strip()
-    if not text:
-        return None
-    return text
-
-
-def build_forced_search_summary_prompt(user_message: str, search_result: dict[str, Any]) -> str:
-    return (
-        "The user explicitly asked for web-grounded current information. "
-        "Use the search results below to answer accurately. "
-        "Do not say you cannot browse. "
-        "Do not answer from stale knowledge if the search results provide the answer. "
-        "If the results are thin or conflicting, say that briefly and summarize only what is supported.\n\n"
-        f"User request:\n{user_message}\n\n"
-        f"Grounded search result JSON:\n{json.dumps(search_result, ensure_ascii=True)}"
-    )
-
-
 def execute_tool_call(tool_call: dict[str, Any], profile: str | None = None) -> tuple[str, str]:
     tool_functions = get_tool_functions(profile)
     function = tool_call.get("function", {})
@@ -537,6 +236,109 @@ def execute_tool_call(tool_call: dict[str, Any], profile: str | None = None) -> 
             "error": {"type": type(exc).__name__, "message": str(exc)},
         }
         return name, json.dumps(result)
+
+
+def execute_named_tool(
+    name: str,
+    arguments: dict[str, Any] | None = None,
+    profile: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    tool_name = str(name or "").strip()
+    tool_functions = get_tool_functions(profile)
+    if tool_name not in tool_functions:
+        return tool_name, {
+            "ok": False,
+            "summary": f"Unknown tool '{tool_name}'.",
+            "data": None,
+            "error": {"type": "unknown_tool", "message": f"Unknown tool '{tool_name}'."},
+        }
+
+    try:
+        normalized_arguments = parse_tool_arguments(arguments or {})
+        output = tool_functions[tool_name](**normalized_arguments)
+        if isinstance(output, dict):
+            return tool_name, output
+        return tool_name, {
+            "ok": True,
+            "summary": f"Tool '{tool_name}' completed.",
+            "data": output,
+            "error": None,
+        }
+    except json.JSONDecodeError as exc:
+        return tool_name, {
+            "ok": False,
+            "summary": f"Invalid JSON arguments for '{tool_name}'.",
+            "data": None,
+            "error": {"type": "bad_arguments", "message": str(exc)},
+        }
+    except Exception as exc:
+        return tool_name, {
+            "ok": False,
+            "summary": f"Tool '{tool_name}' failed.",
+            "data": None,
+            "error": {"type": type(exc).__name__, "message": str(exc)},
+        }
+
+
+def parse_tool_call_from_content(content: str, profile: str | None = None) -> dict[str, Any] | None:
+    text = str(content or "").strip()
+    if not text:
+        return None
+
+    candidate_texts = [text]
+    fenced_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.IGNORECASE | re.DOTALL)
+    if fenced_match:
+        candidate_texts.append(fenced_match.group(1).strip())
+
+    for start_index, char in enumerate(text):
+        if char != "{":
+            continue
+        for end_index in range(len(text) - 1, start_index, -1):
+            if text[end_index] != "}":
+                continue
+            candidate_texts.append(text[start_index:end_index + 1].strip())
+
+    parsed = None
+    for candidate in candidate_texts:
+        try:
+            parsed = json.loads(candidate)
+            break
+        except json.JSONDecodeError:
+            continue
+
+    if parsed is None:
+        return None
+
+    if not isinstance(parsed, dict):
+        return None
+
+    name = str(parsed.get("name") or "").strip()
+    if not name:
+        return None
+
+    available_tools = get_tool_functions(profile)
+    if name not in available_tools:
+        return None
+
+    arguments = parsed.get("arguments", {})
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except json.JSONDecodeError:
+            return None
+    if arguments is None:
+        arguments = {}
+    if not isinstance(arguments, dict):
+        return None
+
+    return {
+        "id": f"content-tool-{name}",
+        "type": "function",
+        "function": {
+            "name": name,
+            "arguments": json.dumps(arguments),
+        },
+    }
 
 
 def format_tool_display_name(tool_name: str) -> str:
@@ -577,43 +379,6 @@ def run_agent(
     else:
         messages.append({"role": "user", "content": user_message})
 
-    forced_search_query = detect_forced_search_query(user_message, normalized_profile)
-    if forced_search_query:
-        forced_search_result = search_web(forced_search_query)
-        if on_tool_call:
-            on_tool_call("search_web", json.dumps(forced_search_result))
-
-        messages.append(
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {
-                        "id": "forced-search-web",
-                        "type": "function",
-                        "function": {
-                            "name": "search_web",
-                            "arguments": json.dumps({"query": forced_search_query}),
-                        },
-                    }
-                ],
-            }
-        )
-        messages.append(
-            {
-                "role": "tool",
-                "tool_call_id": "forced-search-web",
-                "name": "search_web",
-                "content": json.dumps(forced_search_result),
-            }
-        )
-        messages.append(
-            {
-                "role": "user",
-                "content": build_forced_search_summary_prompt(user_message, forced_search_result),
-            }
-        )
-
     for _ in range(max_iterations):
         def forward_model_event(event_name: str, payload: Any) -> None:
             if on_model_event:
@@ -645,12 +410,17 @@ def run_agent(
         choice = (response.get("choices") or [{}])[0]
         message = choice.get("message", {})
         tool_calls = message.get("tool_calls") or []
+        fallback_tool_call = None
+        if not tool_calls:
+            fallback_tool_call = parse_tool_call_from_content(message.get("content", ""), profile=normalized_profile)
+            if fallback_tool_call:
+                tool_calls = [fallback_tool_call]
 
         if tool_calls:
             messages.append(
                 {
                     "role": "assistant",
-                    "content": message.get("content", ""),
+                    "content": "" if fallback_tool_call else message.get("content", ""),
                     "tool_calls": tool_calls,
                 }
             )
