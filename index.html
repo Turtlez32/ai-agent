@@ -789,10 +789,160 @@
       box-shadow: 0 0 0 3px var(--blue-glow);
     }
 
-    .input-toolbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; }
+    .input-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 0; position: relative; }
+    .input-toolbar-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
     .tool-chip {
       padding: 3px 9px; background: var(--bg-hover); border: 1px solid var(--border);
       border-radius: 20px; font-size: 11px; color: var(--text-sec); cursor: default;
+    }
+    button.tool-chip {
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background 0.15s, transform 0.15s;
+    }
+    button.tool-chip:hover {
+      border-color: var(--agent-border);
+      color: var(--text-primary);
+      background: rgba(42,92,255,0.08);
+      transform: translateY(-1px);
+    }
+    button.tool-chip.active {
+      border-color: var(--blue);
+      color: var(--blue);
+      background: rgba(42,92,255,0.14);
+    }
+    .toolbar-status {
+      font-size: 11px;
+      color: var(--text-muted);
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .toolbar-status[data-tone="ok"] { color: var(--green); }
+    .toolbar-status[data-tone="warn"] { color: var(--amber); }
+    .toolbar-status[data-tone="err"] { color: var(--red); }
+    .attachment-strip {
+      display: none;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 10px 0;
+    }
+    .attachment-strip.has-items { display: flex; }
+    .attachment-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 6px 10px;
+      border-radius: 12px;
+      background: rgba(42,92,255,0.08);
+      border: 1px solid rgba(42,92,255,0.2);
+      color: var(--text-primary);
+      font-size: 11px;
+    }
+    .attachment-chip-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .attachment-chip-name {
+      max-width: 280px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .attachment-chip-size,
+    .attachment-chip-note {
+      color: var(--text-sec);
+      flex-shrink: 0;
+    }
+    .attachment-chip-remove {
+      width: 20px;
+      height: 20px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .attachment-chip-remove:hover {
+      color: var(--red);
+      border-color: rgba(255,77,106,0.2);
+      background: rgba(255,77,106,0.08);
+    }
+    .tools-popover {
+      position: absolute;
+      top: calc(100% + 10px);
+      left: 10px;
+      width: min(420px, calc(100vw - 72px));
+      max-height: 320px;
+      overflow: hidden;
+      display: none;
+      flex-direction: column;
+      border-radius: 16px;
+      border: 1px solid var(--agent-border);
+      background: rgba(19,22,30,0.98);
+      box-shadow: 0 18px 42px rgba(0,0,0,0.32);
+      backdrop-filter: blur(14px);
+      z-index: 10;
+    }
+    .tools-popover.open { display: flex; }
+    .tools-popover-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px 10px;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+    }
+    .tools-popover-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+      letter-spacing: 0.4px;
+      text-transform: uppercase;
+    }
+    .tools-popover-subtitle {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .tools-popover-body {
+      overflow: auto;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .tools-popover-empty {
+      padding: 18px 12px;
+      color: var(--text-sec);
+      font-size: 12px;
+      text-align: center;
+    }
+    .tools-popover-item {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255,255,255,0.02);
+      border: 1px solid rgba(255,255,255,0.04);
+    }
+    .tools-popover-name {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .tools-popover-description {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--text-sec);
+      line-height: 1.45;
+    }
+    .tools-popover-hint {
+      margin-top: 6px;
+      font-size: 10px;
+      color: var(--text-muted);
     }
 
     textarea {
@@ -983,9 +1133,22 @@
       <div class="input-wrapper">
         <div class="input-bar">
           <div class="input-toolbar">
-            <div class="tool-chip">@ File</div>
-            <div class="tool-chip">⚙ Tools</div>
+            <div class="input-toolbar-actions">
+              <button class="tool-chip" id="file-pill" type="button">@ File</button>
+              <button class="tool-chip" id="tools-pill" type="button">⚙ Tools</button>
+            </div>
+            <div class="toolbar-status" id="toolbar-status">Add text files as extra prompt context, or inspect live tool names.</div>
+            <div class="tools-popover" id="tools-popover" aria-hidden="true">
+              <div class="tools-popover-header">
+                <div class="tools-popover-title">Available Tools</div>
+                <div class="tools-popover-subtitle" id="tools-popover-subtitle">Loading…</div>
+              </div>
+              <div class="tools-popover-body" id="tools-popover-body">
+                <div class="tools-popover-empty">Loading live tool names…</div>
+              </div>
+            </div>
           </div>
+          <div class="attachment-strip" id="attachment-strip"></div>
           <textarea id="user-input" placeholder="Ask the agent something, or use /tool for a direct MCP tool run…"></textarea>
           <div class="input-footer">
             <div class="input-status">

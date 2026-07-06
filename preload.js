@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveMcpConfig:   (config) => ipcRenderer.invoke('mcp:save-config', config),
   restartBackend:  () => ipcRenderer.invoke('backend:restart'),
   notify:          (payload) => ipcRenderer.invoke('system:notify', payload),
+  pickPromptFiles: () => ipcRenderer.invoke('dialog:pick-prompt-files'),
 })
