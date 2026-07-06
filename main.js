@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Notification, ipcMain, safeStorage } = require('electron')
+const { app, BrowserWindow, Notification, ipcMain, safeStorage, dialog } = require('electron')
 const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
 const path = require('node:path')
@@ -35,6 +35,10 @@ const DEFAULT_PERSISTED_STATE = {
   sessions: [],
   currentId: null,
 }
+const MAX_PROMPT_ATTACHMENT_BYTES = 64 * 1024
+const DEFAULT_ATTACHMENT_FILTERS = [
+  { name: 'Text files', extensions: ['txt', 'md', 'markdown', 'json', 'csv', 'tsv', 'js', 'ts', 'jsx', 'tsx', 'py', 'sh', 'yaml', 'yml', 'toml', 'ini', 'cfg', 'conf', 'html', 'css', 'xml', 'log', 'sql'] },
+]
 
 function resolveAppPath (...parts) {
   if (!app.isPackaged) return path.join(__dirname, ...parts)
@@ -269,6 +273,63 @@ async function saveAppSecret (key, value) {
   return { ok: true }
 }
 
+function isProbablyBinary(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return false
+  const sample = buffer.subarray(0, Math.min(buffer.length, 4096))
+  for (const byte of sample) {
+    if (byte === 0) return true
+  }
+  return false
+}
+
+async function readPromptAttachment(filePath) {
+  const resolvedPath = path.resolve(String(filePath || ''))
+  const stats = await fs.stat(resolvedPath)
+  const fullBuffer = await fs.readFile(resolvedPath)
+  if (isProbablyBinary(fullBuffer)) {
+    throw new Error('This file looks binary and cannot be added as prompt text.')
+  }
+
+  const truncated = fullBuffer.length > MAX_PROMPT_ATTACHMENT_BYTES
+  const buffer = truncated ? fullBuffer.subarray(0, MAX_PROMPT_ATTACHMENT_BYTES) : fullBuffer
+
+  return {
+    id: `${stats.mtimeMs}-${stats.size}-${path.basename(resolvedPath)}`,
+    name: path.basename(resolvedPath),
+    path: resolvedPath,
+    size: stats.size,
+    truncated,
+    content: buffer.toString('utf8'),
+  }
+}
+
+async function pickPromptFiles() {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile', 'multiSelections'],
+    filters: DEFAULT_ATTACHMENT_FILTERS,
+  })
+
+  if (result.canceled || !Array.isArray(result.filePaths) || result.filePaths.length === 0) {
+    return { canceled: true, files: [] }
+  }
+
+  const files = []
+  const rejected = []
+
+  for (const filePath of result.filePaths) {
+    try {
+      files.push(await readPromptAttachment(filePath))
+    } catch (err) {
+      rejected.push({
+        path: path.resolve(String(filePath || '')),
+        message: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  return { canceled: false, files, rejected }
+}
+
 // ── Window ────────────────────────────────────────────────────────────────────
 
 function createWindow () {
@@ -391,6 +452,7 @@ app.whenReady().then(() => {
   ))
   ipcMain.handle('mcp:load-config', async () => loadMcpConfig())
   ipcMain.handle('mcp:save-config', async (_, config) => saveMcpConfig(config))
+  ipcMain.handle('dialog:pick-prompt-files', async () => pickPromptFiles())
   ipcMain.handle('backend:restart', async () => {
     await restartApi()
     return { ok: true }

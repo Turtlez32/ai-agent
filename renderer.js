@@ -94,6 +94,9 @@ DEFAULT_CONFIG.profiles = Object.fromEntries(
 const DEFAULT_SESSION_PROFILE = 'ollama-local'
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
+const PROMPT_HISTORY_STORAGE_KEY = 'agentdesk-prompt-history'
+const PROMPT_HISTORY_LIMIT = 100
+const MAX_ATTACHMENT_COUNT = 6
 
 function toApiMessageRole (role) {
   if (role === 'agent') return 'assistant'
@@ -107,7 +110,7 @@ function buildApiConversationMessages (session) {
     .filter(message => ['user', 'agent', 'assistant'].includes(message?.role))
     .map(message => ({
       role: toApiMessageRole(message.role),
-      content: String(message.content || '').trim(),
+      content: String(message.apiContent || message.content || '').trim(),
     }))
     .filter(message => message.content)
 }
@@ -126,6 +129,18 @@ let isEditingSessionTitle = false
 let currentView = 'chat'
 let profileSaveStatusTimer = null
 let mcpSaveStatusTimer = null
+let promptHistory = loadPromptHistory()
+let promptHistoryIndex = -1
+let promptHistoryDraft = ''
+let pendingAttachments = []
+let toolbarStatusTimeout = null
+let toolsPopoverOpen = false
+let availableToolsState = {
+  profile: null,
+  tools: [],
+  status: 'idle',
+  error: '',
+}
 let appSecrets = {
   mcpTokens: {
     planmanager: '',
@@ -176,6 +191,13 @@ const chatArea        = document.getElementById('chat-area')
 const userInput       = document.getElementById('user-input')
 const sendBtn         = document.getElementById('send-btn')
 const stopBtn         = document.getElementById('stop-btn')
+const filePillBtn     = document.getElementById('file-pill')
+const toolsPillBtn    = document.getElementById('tools-pill')
+const toolbarStatusEl = document.getElementById('toolbar-status')
+const attachmentStripEl = document.getElementById('attachment-strip')
+const toolsPopoverEl = document.getElementById('tools-popover')
+const toolsPopoverSubtitleEl = document.getElementById('tools-popover-subtitle')
+const toolsPopoverBodyEl = document.getElementById('tools-popover-body')
 const newSessionBtns  = Array.from(document.querySelectorAll('.new-session-btn'))
 const agentStatusEl   = document.getElementById('agent-status-value')
 const toolsCountEl    = document.getElementById('tools-count')
@@ -387,6 +409,17 @@ function normalizeSession (session) {
   }
 }
 
+function normalizeAttachment (attachment) {
+  return {
+    id: String(attachment?.id || `${attachment?.path || attachment?.name || 'file'}-${Date.now()}`),
+    name: String(attachment?.name || 'Attachment'),
+    path: String(attachment?.path || ''),
+    size: Number(attachment?.size) || 0,
+    truncated: Boolean(attachment?.truncated),
+    content: String(attachment?.content || ''),
+  }
+}
+
 function getProfileDefinition (profile) {
   return SESSION_PROFILES[normalizeSessionProfile(profile)]
 }
@@ -401,6 +434,103 @@ function renderInputProgress () {
     box.classList.toggle('trailing', inputProgressState.active && distance === 1)
     box.classList.toggle('accent', inputProgressState.active && inputProgressState.accentFrames > 0 && idx === inputProgressState.index)
   })
+}
+
+function loadPromptHistory () {
+  try {
+    const rawHistory = JSON.parse(localStorage.getItem(PROMPT_HISTORY_STORAGE_KEY) || '[]')
+    if (!Array.isArray(rawHistory)) return []
+    return rawHistory
+      .map(entry => String(entry || '').trim())
+      .filter(Boolean)
+      .slice(-PROMPT_HISTORY_LIMIT)
+  } catch (err) {
+    console.error('Failed to load prompt history', err)
+    return []
+  }
+}
+
+function persistPromptHistory () {
+  localStorage.setItem(
+    PROMPT_HISTORY_STORAGE_KEY,
+    JSON.stringify(promptHistory.slice(-PROMPT_HISTORY_LIMIT)),
+  )
+}
+
+function pushPromptHistoryEntry (prompt) {
+  const trimmedPrompt = String(prompt || '').trim()
+  if (!trimmedPrompt) return
+
+  promptHistory.push(trimmedPrompt)
+  if (promptHistory.length > PROMPT_HISTORY_LIMIT) {
+    promptHistory = promptHistory.slice(-PROMPT_HISTORY_LIMIT)
+  }
+  persistPromptHistory()
+}
+
+function resetPromptHistoryNavigation () {
+  promptHistoryIndex = -1
+  promptHistoryDraft = ''
+}
+
+function setUserInputValue (value) {
+  userInput.value = String(value || '')
+  resizeTextarea()
+  const caret = userInput.value.length
+  userInput.setSelectionRange(caret, caret)
+}
+
+function focusUserInput ({ moveCaretToEnd = false } = {}) {
+  if (currentView !== 'chat') return
+  requestAnimationFrame(() => {
+    userInput.focus({ preventScroll: true })
+    if (moveCaretToEnd) {
+      const caret = userInput.value.length
+      userInput.setSelectionRange(caret, caret)
+    }
+  })
+}
+
+function isCaretOnFirstLine (input) {
+  const selectionStart = input.selectionStart ?? 0
+  return !String(input.value || '').slice(0, selectionStart).includes('\n')
+}
+
+function isCaretOnLastLine (input) {
+  const selectionEnd = input.selectionEnd ?? 0
+  return !String(input.value || '').slice(selectionEnd).includes('\n')
+}
+
+function navigatePromptHistory (direction) {
+  if (direction !== -1 && direction !== 1) return false
+  if (!promptHistory.length) return false
+
+  if (direction === -1) {
+    if (promptHistoryIndex === -1) {
+      promptHistoryDraft = userInput.value
+      promptHistoryIndex = promptHistory.length - 1
+    } else if (promptHistoryIndex > 0) {
+      promptHistoryIndex -= 1
+    } else {
+      return false
+    }
+
+    setUserInputValue(promptHistory[promptHistoryIndex])
+    return true
+  }
+
+  if (promptHistoryIndex === -1) return false
+
+  if (promptHistoryIndex < promptHistory.length - 1) {
+    promptHistoryIndex += 1
+    setUserInputValue(promptHistory[promptHistoryIndex])
+    return true
+  }
+
+  promptHistoryIndex = -1
+  setUserInputValue(promptHistoryDraft)
+  promptHistoryDraft = ''
+  return true
 }
 
 function scheduleInputProgressTick () {
@@ -458,6 +588,215 @@ function pulseInputProgress ({ label, speedMs, accent = true } = {}) {
   if (inputProgressState.active) {
     renderInputProgress()
     scheduleInputProgressTick()
+  }
+}
+
+function formatBytes (bytes) {
+  const size = Number(bytes) || 0
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function setToolbarStatus (message, { tone = '', persist = false } = {}) {
+  toolbarStatusEl.textContent = message
+  toolbarStatusEl.dataset.tone = tone
+  if (toolbarStatusTimeout) {
+    clearTimeout(toolbarStatusTimeout)
+    toolbarStatusTimeout = null
+  }
+
+  if (!persist) {
+    toolbarStatusTimeout = setTimeout(() => {
+      toolbarStatusEl.textContent = pendingAttachments.length
+        ? `${pendingAttachments.length} file${pendingAttachments.length === 1 ? '' : 's'} ready to include with the next prompt.`
+        : 'Add text files as extra prompt context, or inspect live tool names.'
+      toolbarStatusEl.dataset.tone = ''
+      toolbarStatusTimeout = null
+    }, 2800)
+  }
+}
+
+function buildAttachmentPromptBlock(attachments) {
+  if (!attachments.length) return ''
+
+  return attachments.map(attachment => [
+    `File: ${attachment.name}`,
+    attachment.path ? `Path: ${attachment.path}` : null,
+    attachment.truncated ? 'Note: File content was truncated to the first 64 KB.' : null,
+    '```text',
+    attachment.content,
+    '```',
+  ].filter(Boolean).join('\n')).join('\n\n')
+}
+
+function composePromptWithAttachments(prompt, attachments) {
+  if (!attachments.length) return prompt
+
+  const attachmentBlock = buildAttachmentPromptBlock(attachments)
+  return [
+    prompt,
+    '',
+    'Attached file context:',
+    attachmentBlock,
+  ].join('\n')
+}
+
+function renderPendingAttachments() {
+  attachmentStripEl.innerHTML = ''
+  attachmentStripEl.classList.toggle('has-items', pendingAttachments.length > 0)
+
+  pendingAttachments.forEach(attachment => {
+    const chip = document.createElement('div')
+    chip.className = 'attachment-chip'
+    chip.innerHTML = `
+      <div class="attachment-chip-meta">
+        <span class="attachment-chip-name">${esc(attachment.name)}</span>
+        <span class="attachment-chip-size">${esc(formatBytes(attachment.size))}</span>
+        ${attachment.truncated ? '<span class="attachment-chip-note">trimmed</span>' : ''}
+      </div>
+      <button class="attachment-chip-remove" type="button" aria-label="Remove attachment" title="Remove attachment">×</button>
+    `
+
+    chip.querySelector('.attachment-chip-remove')?.addEventListener('click', () => {
+      pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id)
+      renderPendingAttachments()
+      setToolbarStatus(
+        pendingAttachments.length
+          ? `${pendingAttachments.length} file${pendingAttachments.length === 1 ? '' : 's'} ready to include with the next prompt.`
+          : 'Removed file attachment.',
+        { persist: pendingAttachments.length > 0 },
+      )
+      focusUserInput({ moveCaretToEnd: true })
+    })
+
+    attachmentStripEl.appendChild(chip)
+  })
+}
+
+function closeToolsPopover() {
+  toolsPopoverOpen = false
+  toolsPillBtn.classList.remove('active')
+  toolsPopoverEl.classList.remove('open')
+  toolsPopoverEl.setAttribute('aria-hidden', 'true')
+}
+
+function renderToolsPopover() {
+  const tools = Array.isArray(availableToolsState.tools) ? availableToolsState.tools : []
+  toolsPopoverSubtitleEl.textContent = availableToolsState.status === 'loading'
+    ? 'Loading…'
+    : `${tools.length} tool${tools.length === 1 ? '' : 's'}`
+
+  if (availableToolsState.status === 'error') {
+    toolsPopoverBodyEl.innerHTML = `<div class="tools-popover-empty">${esc(availableToolsState.error || 'Unable to load tools right now.')}</div>`
+    return
+  }
+
+  if (availableToolsState.status === 'loading') {
+    toolsPopoverBodyEl.innerHTML = '<div class="tools-popover-empty">Loading live tool names…</div>'
+    return
+  }
+
+  if (!tools.length) {
+    toolsPopoverBodyEl.innerHTML = '<div class="tools-popover-empty">No tools are currently exposed for this profile.</div>'
+    return
+  }
+
+  toolsPopoverBodyEl.innerHTML = tools.map(tool => `
+    <div class="tools-popover-item">
+      <div class="tools-popover-name">${esc(tool.name || 'Unnamed tool')}</div>
+      <div class="tools-popover-description">${esc(tool.description || 'No description provided.')}</div>
+      <div class="tools-popover-hint">Use via normal chat prompting, or run directly with <code>/tool ${esc(tool.name || '')} {}</code>.</div>
+    </div>
+  `).join('')
+}
+
+async function loadAvailableTools({ force = false } = {}) {
+  const session = getSession(currentId)
+  const profile = getSessionProfileId(session)
+
+  if (!force && availableToolsState.profile === profile && availableToolsState.status === 'ready') {
+    return availableToolsState.tools
+  }
+
+  availableToolsState = {
+    profile,
+    tools: [],
+    status: 'loading',
+    error: '',
+  }
+  renderToolsPopover()
+
+  try {
+    const res = await fetch(`${API_BASE}/tools?profile=${encodeURIComponent(profile)}`)
+    const data = await res.json()
+    const tools = Array.isArray(data?.tools) ? data.tools : []
+    availableToolsState = {
+      profile,
+      tools,
+      status: 'ready',
+      error: '',
+    }
+    renderToolsPopover()
+    return tools
+  } catch (err) {
+    availableToolsState = {
+      profile,
+      tools: [],
+      status: 'error',
+      error: err.message || 'Unable to load tools.',
+    }
+    renderToolsPopover()
+    return []
+  }
+}
+
+async function openToolsPopover() {
+  toolsPopoverOpen = true
+  toolsPillBtn.classList.add('active')
+  toolsPopoverEl.classList.add('open')
+  toolsPopoverEl.setAttribute('aria-hidden', 'false')
+  renderToolsPopover()
+  await loadAvailableTools({ force: true })
+}
+
+async function handleFilePillClick() {
+  try {
+    const result = await window.electronAPI.pickPromptFiles()
+    const nextFiles = Array.isArray(result?.files) ? result.files.map(normalizeAttachment) : []
+    const rejectedFiles = Array.isArray(result?.rejected) ? result.rejected : []
+
+    if (nextFiles.length) {
+      const existingIds = new Set(pendingAttachments.map(file => file.path || file.id))
+      const mergedFiles = [...pendingAttachments]
+
+      nextFiles.forEach(file => {
+        const dedupeKey = file.path || file.id
+        if (!existingIds.has(dedupeKey) && mergedFiles.length < MAX_ATTACHMENT_COUNT) {
+          mergedFiles.push(file)
+          existingIds.add(dedupeKey)
+        }
+      })
+
+      pendingAttachments = mergedFiles
+      renderPendingAttachments()
+      setToolbarStatus(
+        `${pendingAttachments.length} file${pendingAttachments.length === 1 ? '' : 's'} ready to include with the next prompt.`,
+        { persist: true },
+      )
+    } else if (!result?.canceled) {
+      setToolbarStatus('No readable text files were added.', { tone: 'warn' })
+    }
+
+    if (rejectedFiles.length) {
+      setToolbarStatus(`Skipped ${rejectedFiles.length} unsupported or unreadable file${rejectedFiles.length === 1 ? '' : 's'}.`, { tone: 'warn' })
+    }
+  } catch (err) {
+    console.error('Failed to attach files', err)
+    setToolbarStatus(err.message || 'Unable to attach files.', { tone: 'err' })
+  } finally {
+    renderPendingAttachments()
+    focusUserInput({ moveCaretToEnd: true })
   }
 }
 
@@ -657,6 +996,10 @@ async function switchSession (id) {
   if (isEditingSessionTitle) {
     await stopSessionTitleEditing({ save: false })
   }
+  resetPromptHistoryNavigation()
+  pendingAttachments = []
+  renderPendingAttachments()
+  closeToolsPopover()
   const profileId = getSessionProfileId()
   const profileConfig = ensureProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
@@ -708,7 +1051,7 @@ function renderChat () {
     return
   }
 
-  s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || []))
+  s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || [], m.attachments || []))
   scrollBottom()
 }
 
@@ -793,13 +1136,27 @@ function renderAgentBubbleInnerHtml (content, toolEvents = [], modelEvents = [])
     <div class="msg-bubble">${marked.parse(content || '')}</div>`
 }
 
-function addBubble (role, content, toolEvents = [], modelEvents = []) {
+function renderUserAttachmentListHtml (attachments = []) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return ''
+
+  return `
+    <div class="tool-block">
+      <div class="tool-block-label">Attached Files</div>
+      <pre>${esc(attachments.map(attachment => {
+        const note = attachment.truncated ? ' (trimmed)' : ''
+        return `${attachment.name} · ${formatBytes(attachment.size)}${note}`
+      }).join('\n'))}</pre>
+    </div>`
+}
+
+function addBubble (role, content, toolEvents = [], modelEvents = [], attachments = []) {
   const wrap = document.createElement('div')
   wrap.className = `msg ${role}`
 
   if (role === 'user') {
     wrap.innerHTML = `
       <div class="msg-header"><div class="avatar user-av">U</div>You</div>
+      ${renderUserAttachmentListHtml(attachments)}
       <div class="msg-bubble">${esc(content)}</div>`
   } else {
     wrap.innerHTML = renderAgentBubbleInnerHtml(content, toolEvents, modelEvents)
@@ -905,6 +1262,8 @@ async function handleSend () {
   const prompt = userInput.value.trim()
   if (!prompt || isLoading) return
   const startedAt = Date.now()
+  const attachmentsForSend = pendingAttachments.map(normalizeAttachment)
+  const composedPrompt = composePromptWithAttachments(prompt, attachmentsForSend)
 
   // Ensure active session
   if (!currentId || !getSession(currentId)) {
@@ -924,6 +1283,14 @@ async function handleSend () {
     directToolCommand = parseDirectToolCommand(prompt)
   } catch (err) {
     pushAgentMsg(session, `Direct tool command error: ${err.message}`, [], [])
+    focusUserInput({ moveCaretToEnd: true })
+    return
+  }
+
+  if (directToolCommand && attachmentsForSend.length) {
+    pushAgentMsg(session, 'Attached files are only included with normal chat prompts right now. Remove `/tool ...` or send the request as plain chat to include the file context.', [], [])
+    setToolbarStatus('Attached files are only supported for normal chat prompts.', { tone: 'warn' })
+    focusUserInput({ moveCaretToEnd: true })
     return
   }
 
@@ -937,11 +1304,23 @@ async function handleSend () {
   document.getElementById('welcome-msg')?.remove()
 
   // Persist user message
-  session.messages.push({ role: 'user', content: prompt, toolEvents: [], ts: new Date().toISOString() })
+  session.messages.push({
+    role: 'user',
+    content: prompt,
+    apiContent: composedPrompt,
+    attachments: attachmentsForSend,
+    toolEvents: [],
+    ts: new Date().toISOString(),
+  })
+  pushPromptHistoryEntry(prompt)
+  resetPromptHistoryNavigation()
   await persistSessionsSafely()
-  addBubble('user', prompt)
-  userInput.value = ''
-  resizeTextarea()
+  addBubble('user', prompt, [], [], attachmentsForSend)
+  setUserInputValue('')
+  pendingAttachments = []
+  renderPendingAttachments()
+  setToolbarStatus('Prompt sent.', { tone: 'ok' })
+  focusUserInput()
 
   setLoading(true)
   showTyping()
@@ -958,6 +1337,7 @@ async function handleSend () {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          prompt: composedPrompt,
           tool_name: directToolCommand.toolName,
           arguments: directToolCommand.arguments,
           profile: profileId,
@@ -982,7 +1362,7 @@ async function handleSend () {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        prompt,
+        prompt: composedPrompt,
         model:          activeProviderConfig.model,
         base_url:       activeProviderConfig.baseUrl,
         profile:        profileId,
@@ -1137,11 +1517,14 @@ function pushAgentMsg (session, content, toolEvents, modelEvents = []) {
 
 function setLoading (val) {
   isLoading = val
-  userInput.disabled = val
+  userInput.readOnly = val
   sendBtn.style.display = val ? 'none' : 'flex'
   stopBtn.style.display = val ? 'flex' : 'none'
   if (val) startInputProgress('Opening stream…')
-  else stopInputProgress('Ready')
+  else {
+    stopInputProgress('Ready')
+    focusUserInput({ moveCaretToEnd: true })
+  }
 }
 
 async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
@@ -1166,20 +1549,54 @@ async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
 /* ── Event listeners ──────────────────────────────────────────────────────── */
 
 sendBtn.addEventListener('click', handleSend)
+filePillBtn.addEventListener('click', () => { void handleFilePillClick() })
+toolsPillBtn.addEventListener('click', () => {
+  if (toolsPopoverOpen) {
+    closeToolsPopover()
+    focusUserInput({ moveCaretToEnd: true })
+    return
+  }
+  void openToolsPopover()
+})
 
 stopBtn.addEventListener('click', () => {
   pulseInputProgress({ label: 'Aborting…', speedMs: 140 })
   abortController?.abort()
 })
 
+document.addEventListener('click', event => {
+  if (!toolsPopoverOpen) return
+  const target = event.target
+  if (toolsPopoverEl.contains(target) || toolsPillBtn.contains(target)) return
+  closeToolsPopover()
+})
+
 userInput.addEventListener('keydown', e => {
+  if (!e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.key === 'ArrowUp' && isCaretOnFirstLine(userInput) && navigatePromptHistory(-1)) {
+      e.preventDefault()
+      return
+    }
+
+    if (e.key === 'ArrowDown' && isCaretOnLastLine(userInput) && navigatePromptHistory(1)) {
+      e.preventDefault()
+      return
+    }
+  }
+
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     handleSend()
   }
 })
 
-userInput.addEventListener('input', resizeTextarea)
+userInput.addEventListener('input', () => {
+  if (promptHistoryIndex === -1) {
+    promptHistoryDraft = userInput.value
+  }
+  if (toolsPopoverOpen) closeToolsPopover()
+  resizeTextarea()
+})
 
 sessionTitleEditBtnEl.addEventListener('click', () => {
   if (isEditingSessionTitle) {
@@ -1223,7 +1640,11 @@ newSessionBtns.forEach(btn => {
     await persistSessionsSafely()
     renderSessions()
     renderCurrentView()
-    userInput.focus()
+    resetPromptHistoryNavigation()
+    pendingAttachments = []
+    renderPendingAttachments()
+    closeToolsPopover()
+    focusUserInput()
   })
 })
 
@@ -1527,16 +1948,30 @@ async function loadToolsCount () {
   try {
     const res  = await fetch(`${API_BASE}/tools?profile=${encodeURIComponent(profile)}`)
     const data = await res.json()
-    const n    = Array.isArray(data) ? data.length
-               : (data.tools ? data.tools.length : '?')
+    const tools = Array.isArray(data?.tools) ? data.tools : (Array.isArray(data) ? data : [])
+    const n    = tools.length
     toolsCountEl.textContent = `${n} active`
+    availableToolsState = {
+      profile,
+      tools,
+      status: 'ready',
+      error: '',
+    }
+    if (toolsPopoverOpen) renderToolsPopover()
     setDiagnosticState('tools', {
       status: `${n} active`,
       detail: `The ${SESSION_PROFILES[profile]?.name || 'selected'} profile currently exposes ${n} tool(s) through local and remote registrations.`,
       tone: typeof n === 'number' && n > 0 ? 'ok' : 'warn',
     })
-  } catch {
+  } catch (err) {
     toolsCountEl.textContent = 'unavailable'
+    availableToolsState = {
+      profile,
+      tools: [],
+      status: 'error',
+      error: err.message || 'Unable to load tools.',
+    }
+    if (toolsPopoverOpen) renderToolsPopover()
     setDiagnosticState('tools', {
       status: 'Unavailable',
       detail: 'Tool discovery could not be loaded for the selected profile.',
@@ -1621,6 +2056,9 @@ async function updateSessionProfile (profile) {
   const profileConfig = ensureProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
   await ensureProviderSecretLoaded(profileId, providerId)
+  pendingAttachments = []
+  renderPendingAttachments()
+  closeToolsPopover()
   await persistSessionsSafely()
   renderSessions()
   renderCurrentView()
@@ -1680,6 +2118,9 @@ async function init () {
   await persistSessions()
   renderSessions()
   renderCurrentView()
+  renderPendingAttachments()
+  closeToolsPopover()
+  setToolbarStatus('Add text files as extra prompt context, or inspect live tool names.', { persist: true })
   setProfileSaveStatus('Ready')
   setMcpSaveStatus('Ready')
   setLoading(false)
@@ -1701,6 +2142,9 @@ init().catch(err => {
   populateProfileOptions()
   renderSessions()
   renderCurrentView()
+  renderPendingAttachments()
+  closeToolsPopover()
+  setToolbarStatus('Add text files as extra prompt context, or inspect live tool names.', { persist: true })
   setProfileSaveStatus('Ready')
   setMcpSaveStatus('Ready')
   setLoading(false)
