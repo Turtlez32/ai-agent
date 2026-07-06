@@ -123,6 +123,9 @@ let abortController = null
 let isLoading       = false
 let providerSecrets = {}
 let isEditingSessionTitle = false
+let currentView = 'chat'
+let profileSaveStatusTimer = null
+let mcpSaveStatusTimer = null
 let appSecrets = {
   mcpTokens: {
     planmanager: '',
@@ -141,6 +144,28 @@ let mcpConfig = {
       url: 'http://10.3.40.23:8000/mcp',
       profiles: ['ollama-local', 'ollama-cloud'],
     },
+  },
+}
+const diagnosticsState = {
+  provider: {
+    status: 'Not tested',
+    detail: 'Run a connection test to verify the selected provider profile.',
+    tone: '',
+  },
+  backend: {
+    status: 'Connecting…',
+    detail: 'Waiting for the local AgentDesk bridge status.',
+    tone: 'warn',
+  },
+  mcp: {
+    status: 'Checking…',
+    detail: 'Waiting for remote MCP server discovery status.',
+    tone: '',
+  },
+  tools: {
+    status: 'Checking…',
+    detail: 'Waiting for profile-scoped tool discovery.',
+    tone: '',
   },
 }
 
@@ -162,8 +187,12 @@ const sessionTitleEl  = document.getElementById('session-title')
 const sessionTitleInputEl = document.getElementById('session-title-input')
 const sessionTitleEditBtnEl = document.getElementById('session-title-edit-btn')
 const sessionProfileEl = document.getElementById('session-profile')
+const settingsProfileEl = document.getElementById('settings-profile')
+const settingsProfilePills = Array.from(document.querySelectorAll('.settings-profile-pill'))
 const settingsToggle  = document.getElementById('settings-toggle')
-const settingsPanel   = document.getElementById('settings-panel')
+const settingsBackBtn = document.getElementById('settings-back-btn')
+const chatView        = document.getElementById('chat-view')
+const settingsView    = document.getElementById('settings-view')
 const providerInput   = document.getElementById('cfg-provider')
 const modelInput      = document.getElementById('cfg-model')
 const systemPromptInput = document.getElementById('cfg-system-prompt')
@@ -177,6 +206,16 @@ const homelabMcpUrlInput = document.getElementById('cfg-homelab-mcp-url')
 const homelabMcpTokenInput = document.getElementById('cfg-homelab-mcp-token')
 const testConnectionBtn = document.getElementById('test-connection-btn')
 const testConnectionStatusEl = document.getElementById('test-connection-status')
+const profileSaveStatusEl = document.getElementById('profile-save-status')
+const mcpSaveStatusEl = document.getElementById('mcp-save-status')
+const providerDiagnosticStatusEl = document.getElementById('provider-diagnostic-status')
+const providerDiagnosticDetailEl = document.getElementById('provider-diagnostic-detail')
+const backendDiagnosticStatusEl = document.getElementById('backend-diagnostic-status')
+const backendDiagnosticDetailEl = document.getElementById('backend-diagnostic-detail')
+const mcpDiagnosticStatusEl = document.getElementById('mcp-diagnostic-status')
+const mcpDiagnosticDetailEl = document.getElementById('mcp-diagnostic-detail')
+const toolsDiagnosticStatusEl = document.getElementById('tools-diagnostic-status')
+const toolsDiagnosticDetailEl = document.getElementById('tools-diagnostic-detail')
 const thinkInput      = document.getElementById('cfg-think')
 const maxIterInput    = document.getElementById('cfg-max-iter')
 const welcomeMsg      = document.getElementById('welcome-msg')
@@ -426,6 +465,145 @@ function pulseInputProgress ({ label, speedMs, accent = true } = {}) {
 
 function getSession (id) { return sessions.find(s => s.id === id) }
 
+function setAppView (view) {
+  currentView = view === 'settings' ? 'settings' : 'chat'
+  chatView.classList.toggle('hidden', currentView !== 'chat')
+  settingsView.classList.toggle('hidden', currentView !== 'settings')
+}
+
+function refreshSettingsProfilePills (profileId = getSessionProfileId()) {
+  settingsProfilePills.forEach(button => {
+    button.classList.toggle('active', button.dataset.profile === profileId)
+  })
+}
+
+function ensureProfileConfig (profileId = getSessionProfileId()) {
+  const normalizedProfileId = normalizeSessionProfile(profileId)
+  if (!config.profiles[normalizedProfileId]) {
+    config.profiles[normalizedProfileId] = buildDefaultProfileConfig(normalizedProfileId)
+  }
+  return config.profiles[normalizedProfileId]
+}
+
+async function ensureProviderSecretLoaded (profileId, providerId) {
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
+  if (Object.prototype.hasOwnProperty.call(providerSecrets, secretScopeKey)) {
+    return providerSecrets[secretScopeKey]
+  }
+
+  try {
+    providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
+  } catch (err) {
+    console.error('Failed to load provider API key', err)
+    providerSecrets[secretScopeKey] = ''
+    setConnectivityStatus(err.message, 'err')
+  }
+
+  return providerSecrets[secretScopeKey]
+}
+
+function syncChatHeader (session) {
+  sessionTitleEl.textContent = session.title
+  if (!isEditingSessionTitle) {
+    sessionTitleInputEl.value = session.title
+  }
+
+  const profileId = getSessionProfileId(session)
+  sessionProfileEl.value = profileId
+  userInput.placeholder = getProfileDefinition(session.profileId).placeholder
+}
+
+function renderSettingsView () {
+  const profileId = getSessionProfileId()
+  const profileConfig = ensureProfileConfig(profileId)
+  const providerId = profileConfig.providerId
+  const provider = getProviderDefinition(providerId)
+  const providerConfig = profileConfig.providerConfigs[providerId] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
+
+  settingsProfileEl.value = profileId
+  refreshSettingsProfilePills(profileId)
+  providerInput.value = providerId
+  modelInput.value = providerConfig.model
+  systemPromptInput.value = profileConfig.systemPrompt || ''
+  baseUrlInput.value = providerConfig.baseUrl
+  apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
+  planManagerEnabledInput.checked = Boolean(mcpConfig?.servers?.planmanager?.enabled)
+  planManagerUrlInput.value = mcpConfig?.servers?.planmanager?.url || 'https://plans.turtlez.au/api/mcp'
+  planManagerTokenInput.value = appSecrets.mcpTokens.planmanager || ''
+  homelabMcpEnabledInput.checked = Boolean(mcpConfig?.servers?.homelab?.enabled)
+  homelabMcpUrlInput.value = mcpConfig?.servers?.homelab?.url || 'http://10.3.40.23:8000/mcp'
+  homelabMcpTokenInput.value = appSecrets.mcpTokens.homelab || ''
+  apiKeyInput.placeholder = provider.requiresApiKey
+    ? 'Required for this provider'
+    : 'Optional unless required by provider'
+  baseUrlInput.placeholder = providerId === 'ollama-cloud'
+    ? 'Paste your Ollama Cloud OpenAI-compatible base URL'
+    : 'http://host:11434/v1'
+  modelInput.placeholder = providerId === 'ollama-cloud'
+    ? 'Enter your Ollama Cloud model name'
+    : 'Enter your local Ollama model name'
+  maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
+  thinkInput.checked = Boolean(profileConfig.think)
+}
+
+function renderCurrentView () {
+  const session = getSession(currentId)
+  if (!session) return
+
+  renderChat()
+  renderSettingsView()
+  refreshProviderBadges()
+  renderDiagnostics()
+}
+
+function setProfileSaveStatus (message = 'Ready', status = '') {
+  profileSaveStatusEl.textContent = message
+  profileSaveStatusEl.className = `settings-note${status ? ` ${status}` : ''}`
+}
+
+function setMcpSaveStatus (message = 'Ready', status = '') {
+  mcpSaveStatusEl.textContent = message
+  mcpSaveStatusEl.className = `settings-note${status ? ` ${status}` : ''}`
+}
+
+function queueProfileSaveStatusReset () {
+  if (profileSaveStatusTimer) clearTimeout(profileSaveStatusTimer)
+  profileSaveStatusTimer = setTimeout(() => {
+    setProfileSaveStatus('Ready')
+    profileSaveStatusTimer = null
+  }, 2200)
+}
+
+function queueMcpSaveStatusReset () {
+  if (mcpSaveStatusTimer) clearTimeout(mcpSaveStatusTimer)
+  mcpSaveStatusTimer = setTimeout(() => {
+    setMcpSaveStatus('Ready')
+    mcpSaveStatusTimer = null
+  }, 2800)
+}
+
+function setDiagnosticState (key, { status, detail, tone = '' }) {
+  diagnosticsState[key] = { status, detail, tone }
+}
+
+function renderDiagnostics () {
+  providerDiagnosticStatusEl.textContent = diagnosticsState.provider.status
+  providerDiagnosticStatusEl.className = `settings-diagnostic-value${diagnosticsState.provider.tone ? ` ${diagnosticsState.provider.tone}` : ''}`
+  providerDiagnosticDetailEl.textContent = diagnosticsState.provider.detail
+
+  backendDiagnosticStatusEl.textContent = diagnosticsState.backend.status
+  backendDiagnosticStatusEl.className = `settings-diagnostic-value${diagnosticsState.backend.tone ? ` ${diagnosticsState.backend.tone}` : ''}`
+  backendDiagnosticDetailEl.textContent = diagnosticsState.backend.detail
+
+  mcpDiagnosticStatusEl.textContent = diagnosticsState.mcp.status
+  mcpDiagnosticStatusEl.className = `settings-diagnostic-value${diagnosticsState.mcp.tone ? ` ${diagnosticsState.mcp.tone}` : ''}`
+  mcpDiagnosticDetailEl.textContent = diagnosticsState.mcp.detail
+
+  toolsDiagnosticStatusEl.textContent = diagnosticsState.tools.status
+  toolsDiagnosticStatusEl.className = `settings-diagnostic-value${diagnosticsState.tools.tone ? ` ${diagnosticsState.tools.tone}` : ''}`
+  toolsDiagnosticDetailEl.textContent = diagnosticsState.tools.detail
+}
+
 function createSession (profileId = getSessionProfileId()) {
   const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6)
   const s  = normalizeSession({ id, title: 'New Session', createdAt: new Date().toISOString(), messages: [], profileId })
@@ -450,7 +628,7 @@ async function deleteSession (id) {
 
   await persistSessionsSafely()
   renderSessions()
-  renderChat()
+  renderCurrentView()
 }
 
 async function persistSessions () {
@@ -480,27 +658,13 @@ async function switchSession (id) {
     await stopSessionTitleEditing({ save: false })
   }
   const profileId = getSessionProfileId()
-  const profileConfig = getCurrentProfileConfig()
+  const profileConfig = ensureProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
-  const secretScopeKey = getSecretScopeKey(profileId, providerId)
-
-  if (!Object.prototype.hasOwnProperty.call(providerSecrets, secretScopeKey)) {
-    try {
-      providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
-    } catch (err) {
-      console.error('Failed to load provider API key', err)
-      providerSecrets[secretScopeKey] = ''
-      setConnectivityStatus(err.message, 'err')
-    }
-  }
+  await ensureProviderSecretLoaded(profileId, providerId)
 
   await persistSessionsSafely()
-  maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
-  thinkInput.checked = Boolean(profileConfig.think)
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
   renderSessions()
-  renderChat()
+  renderCurrentView()
 }
 
 /* ── Render sessions ──────────────────────────────────────────────────────── */
@@ -536,12 +700,7 @@ function renderChat () {
   const s = getSession(currentId)
   if (!s) return
 
-  sessionTitleEl.textContent = s.title
-  if (!isEditingSessionTitle) {
-    sessionTitleInputEl.value = s.title
-  }
-  sessionProfileEl.value = getSessionProfileId(s)
-  userInput.placeholder = getProfileDefinition(s.profileId).placeholder
+  syncChatHeader(s)
   void loadToolsCount()
 
   if (s.messages.length === 0) {
@@ -1054,28 +1213,28 @@ newSessionBtns.forEach(btn => {
     const profileId = btn.dataset.profile || DEFAULT_SESSION_PROFILE
     const s = createSession(profileId)
     currentId = s.id
+    setAppView('chat')
     const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
 
     if (!config.profiles[profileId]) {
       config.profiles[profileId] = profileConfig
     }
 
-    maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
-    thinkInput.checked = Boolean(profileConfig.think)
-    systemPromptInput.value = profileConfig.systemPrompt || ''
     await persistSessionsSafely()
     renderSessions()
-    renderChat()
-    refreshProviderSettingsUI()
-    refreshProviderBadges()
+    renderCurrentView()
     userInput.focus()
   })
 })
 
-/* ── Settings panel ───────────────────────────────────────────────────────── */
+/* ── Settings view ───────────────────────────────────────────────────────── */
 
 settingsToggle.addEventListener('click', () => {
-  settingsPanel.classList.toggle('open')
+  setAppView('settings')
+})
+
+settingsBackBtn.addEventListener('click', () => {
+  setAppView('chat')
 })
 
 function populateProviderOptions () {
@@ -1091,47 +1250,20 @@ function populateProviderOptions () {
 
 function populateProfileOptions () {
   sessionProfileEl.innerHTML = ''
+  settingsProfileEl.innerHTML = ''
 
   Object.entries(SESSION_PROFILES).forEach(([id, profile]) => {
     const option = document.createElement('option')
     option.value = id
     option.textContent = profile.name
     sessionProfileEl.appendChild(option)
+    settingsProfileEl.appendChild(option.cloneNode(true))
   })
 }
 
 function setConnectivityStatus (message = '', status = '') {
   testConnectionStatusEl.textContent = message
   testConnectionStatusEl.className = `settings-note${status ? ` ${status}` : ''}`
-}
-
-function refreshProviderSettingsUI () {
-  const profileId = getSessionProfileId()
-  const profileConfig = getCurrentProfileConfig()
-  const providerId = profileConfig.providerId
-  const provider = getProviderDefinition(providerId)
-  const providerConfig = profileConfig.providerConfigs[providerId] || DEFAULT_CONFIG.providerConfigs[DEFAULT_CONFIG.providerId]
-
-  providerInput.value = providerId
-  modelInput.value = providerConfig.model
-  systemPromptInput.value = profileConfig.systemPrompt || ''
-  baseUrlInput.value = providerConfig.baseUrl
-  apiKeyInput.value = providerSecrets[getSecretScopeKey(profileId, providerId)] || ''
-  planManagerEnabledInput.checked = Boolean(mcpConfig?.servers?.planmanager?.enabled)
-  planManagerUrlInput.value = mcpConfig?.servers?.planmanager?.url || 'https://plans.turtlez.au/api/mcp'
-  planManagerTokenInput.value = appSecrets.mcpTokens.planmanager || ''
-  homelabMcpEnabledInput.checked = Boolean(mcpConfig?.servers?.homelab?.enabled)
-  homelabMcpUrlInput.value = mcpConfig?.servers?.homelab?.url || 'http://10.3.40.23:8000/mcp'
-  homelabMcpTokenInput.value = appSecrets.mcpTokens.homelab || ''
-  apiKeyInput.placeholder = provider.requiresApiKey
-    ? 'Required for this provider'
-    : 'Optional unless required by provider'
-  baseUrlInput.placeholder = providerId === 'ollama-cloud'
-    ? 'Paste your Ollama Cloud OpenAI-compatible base URL'
-    : 'http://host:11434/v1'
-  modelInput.placeholder = providerId === 'ollama-cloud'
-    ? 'Enter your Ollama Cloud model name'
-    : 'Enter your local Ollama model name'
 }
 
 function refreshProviderBadges () {
@@ -1145,9 +1277,10 @@ function refreshProviderBadges () {
 
 function applyConfig () {
   const profileId = getSessionProfileId()
-  const profileConfig = getCurrentProfileConfig()
+  const profileConfig = ensureProfileConfig(profileId)
   const providerId = providerInput.value || DEFAULT_CONFIG.providerId
   const providerDefaults = getProviderDefinition(providerId)
+  setProfileSaveStatus('Saving…')
 
   profileConfig.providerId = providerId
   profileConfig.providerConfigs[providerId] = {
@@ -1158,20 +1291,36 @@ function applyConfig () {
   profileConfig.think = thinkInput.checked
   profileConfig.systemPrompt = systemPromptInput.value
 
-  const secretScopeKey = getSecretScopeKey(profileId, providerId)
-  providerSecrets[secretScopeKey] = apiKeyInput.value.trim()
-  void window.electronAPI.saveProviderKey(secretScopeKey, providerSecrets[secretScopeKey]).catch(err => {
-    console.error('Failed to save provider API key', err)
-    setConnectivityStatus(err.message, 'err')
-  })
-
-  refreshProviderBadges()
   persistConfig()
+  renderCurrentView()
+  setProfileSaveStatus('Saved automatically', 'ok')
+  queueProfileSaveStatusReset()
+}
+
+function persistProviderSecret () {
+  const profileId = getSessionProfileId()
+  const providerId = providerInput.value || getActiveProviderId()
+  const secretScopeKey = getSecretScopeKey(profileId, providerId)
+  const nextSecret = apiKeyInput.value.trim()
+
+  setProfileSaveStatus('Saving secure key…')
+  providerSecrets[secretScopeKey] = nextSecret
+  void window.electronAPI.saveProviderKey(secretScopeKey, nextSecret)
+    .then(() => {
+      renderCurrentView()
+      setProfileSaveStatus('Secure key saved', 'ok')
+      queueProfileSaveStatusReset()
+    })
+    .catch(err => {
+      console.error('Failed to save provider API key', err)
+      setProfileSaveStatus(err.message, 'err')
+    })
 }
 
 async function saveMcpSettings () {
   const planManagerToken = planManagerTokenInput.value.trim()
   const homelabToken = homelabMcpTokenInput.value.trim()
+  setMcpSaveStatus('Saving MCP settings…')
   const nextConfig = {
     servers: {
       ...(mcpConfig?.servers || {}),
@@ -1195,16 +1344,20 @@ async function saveMcpSettings () {
     appSecrets.mcpTokens.planmanager = planManagerToken
     appSecrets.mcpTokens.homelab = homelabToken
     await window.electronAPI.restartBackend()
+    renderCurrentView()
+    setMcpSaveStatus('Saved and backend restarted', 'ok')
     setConnectivityStatus('MCP server settings updated', 'ok')
+    queueMcpSaveStatusReset()
   } catch (err) {
     console.error('Failed to save MCP server settings', err)
+    setMcpSaveStatus(err.message, 'err')
     setConnectivityStatus(err.message, 'err')
   }
 }
 
 async function handleProviderChange () {
   const profileId = getSessionProfileId()
-  const profileConfig = getCurrentProfileConfig()
+  const profileConfig = ensureProfileConfig(profileId)
   const previousProviderId = profileConfig.providerId
   const previousDefaults = getProviderDefinition(previousProviderId)
 
@@ -1216,29 +1369,21 @@ async function handleProviderChange () {
   profileConfig.think = thinkInput.checked
   const previousSecretScopeKey = getSecretScopeKey(profileId, previousProviderId)
   providerSecrets[previousSecretScopeKey] = apiKeyInput.value.trim()
+  setProfileSaveStatus('Saving secure key…')
   void window.electronAPI.saveProviderKey(previousSecretScopeKey, providerSecrets[previousSecretScopeKey]).catch(err => {
     console.error('Failed to save provider API key', err)
-    setConnectivityStatus(err.message, 'err')
+    setProfileSaveStatus(err.message, 'err')
   })
 
   const nextProviderId = providerInput.value || DEFAULT_CONFIG.providerId
-  const nextSecretScopeKey = getSecretScopeKey(profileId, nextProviderId)
-
-  if (!Object.prototype.hasOwnProperty.call(providerSecrets, nextSecretScopeKey)) {
-    try {
-      providerSecrets[nextSecretScopeKey] = await loadScopedProviderKey(profileId, nextProviderId) || ''
-    } catch (err) {
-      console.error('Failed to load provider API key', err)
-      providerSecrets[nextSecretScopeKey] = ''
-      setConnectivityStatus(err.message, 'err')
-    }
-  }
+  await ensureProviderSecretLoaded(profileId, nextProviderId)
 
   profileConfig.providerId = nextProviderId
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
   persistConfig()
   setConnectivityStatus('')
+  renderCurrentView()
+  setProfileSaveStatus('Profile switched and saved', 'ok')
+  queueProfileSaveStatusReset()
 }
 
 async function testConnection () {
@@ -1252,11 +1397,23 @@ async function testConnection () {
 
   if (provider.requiresApiKey && !providerSecrets[secretScopeKey]) {
     setConnectivityStatus('API key required', 'err')
+    setDiagnosticState('provider', {
+      status: 'API key required',
+      detail: 'This provider requires a bearer API key before a connection test can succeed.',
+      tone: 'err',
+    })
+    renderDiagnostics()
     return
   }
 
   testConnectionBtn.disabled = true
   setConnectivityStatus('Testing…')
+  setDiagnosticState('provider', {
+    status: 'Testing…',
+    detail: 'Checking the selected provider base URL and credentials.',
+    tone: 'warn',
+  })
+  renderDiagnostics()
 
   try {
     const res = await fetch(`${API_BASE}/test-connection`, {
@@ -1272,15 +1429,34 @@ async function testConnection () {
     if (data.ok) {
       const count = Number.isFinite(data.models_count) ? `${data.models_count} model(s)` : 'success'
       setConnectivityStatus(`Connected · ${count}`, 'ok')
+      setDiagnosticState('provider', {
+        status: 'Connected',
+        detail: Number.isFinite(data.models_count)
+          ? `Provider responded successfully and reported ${data.models_count} available model(s).`
+          : 'Provider responded successfully.',
+        tone: 'ok',
+      })
+      renderDiagnostics()
       return
     }
 
     const message = data?.error?.message || 'Connection failed'
     setConnectivityStatus(message, 'err')
+    setDiagnosticState('provider', {
+      status: 'Connection failed',
+      detail: message,
+      tone: 'err',
+    })
   } catch (err) {
     setConnectivityStatus(err.message, 'err')
+    setDiagnosticState('provider', {
+      status: 'Connection failed',
+      detail: err.message,
+      tone: 'err',
+    })
   } finally {
     testConnectionBtn.disabled = false
+    renderDiagnostics()
   }
 }
 
@@ -1288,10 +1464,20 @@ providerInput.addEventListener('change', handleProviderChange)
 sessionProfileEl.addEventListener('change', () => {
   void updateSessionProfile(sessionProfileEl.value)
 })
+settingsProfileEl.addEventListener('change', () => {
+  void updateSessionProfile(settingsProfileEl.value)
+})
+settingsProfilePills.forEach(button => {
+  button.addEventListener('click', () => {
+    const profileId = button.dataset.profile || DEFAULT_SESSION_PROFILE
+    settingsProfileEl.value = profileId
+    void updateSessionProfile(profileId)
+  })
+})
 modelInput.addEventListener('change', applyConfig)
 systemPromptInput.addEventListener('input', applyConfig)
 baseUrlInput.addEventListener('change', applyConfig)
-apiKeyInput.addEventListener('change', applyConfig)
+apiKeyInput.addEventListener('change', persistProviderSecret)
 planManagerEnabledInput.addEventListener('change', () => { void saveMcpSettings() })
 planManagerUrlInput.addEventListener('change', () => { void saveMcpSettings() })
 planManagerTokenInput.addEventListener('change', () => { void saveMcpSettings() })
@@ -1308,15 +1494,31 @@ window.electronAPI.onBackendStatus(({ status }) => {
   if (status === 'online') {
     agentStatusEl.textContent  = '● Connected'
     agentStatusEl.className    = 'agent-status-value live'
+    setDiagnosticState('backend', {
+      status: 'Online',
+      detail: 'The local AgentDesk bridge is running and can serve chat, tools, and MCP status requests.',
+      tone: 'ok',
+    })
     void loadToolsCount()
     void loadMcpStatus()
   } else if (status === 'connecting') {
     agentStatusEl.textContent  = '◌ Connecting…'
     agentStatusEl.className    = 'agent-status-value warn'
+    setDiagnosticState('backend', {
+      status: 'Connecting…',
+      detail: 'The local AgentDesk bridge is starting up or restarting.',
+      tone: 'warn',
+    })
   } else {
     agentStatusEl.textContent  = '○ Offline'
     agentStatusEl.className    = 'agent-status-value dead'
+    setDiagnosticState('backend', {
+      status: 'Offline',
+      detail: 'The local AgentDesk bridge is unavailable, so chat and tool status checks cannot complete.',
+      tone: 'err',
+    })
   }
+  renderDiagnostics()
 })
 
 async function loadToolsCount () {
@@ -1328,9 +1530,20 @@ async function loadToolsCount () {
     const n    = Array.isArray(data) ? data.length
                : (data.tools ? data.tools.length : '?')
     toolsCountEl.textContent = `${n} active`
+    setDiagnosticState('tools', {
+      status: `${n} active`,
+      detail: `The ${SESSION_PROFILES[profile]?.name || 'selected'} profile currently exposes ${n} tool(s) through local and remote registrations.`,
+      tone: typeof n === 'number' && n > 0 ? 'ok' : 'warn',
+    })
   } catch {
     toolsCountEl.textContent = 'unavailable'
+    setDiagnosticState('tools', {
+      status: 'Unavailable',
+      detail: 'Tool discovery could not be loaded for the selected profile.',
+      tone: 'err',
+    })
   }
+  renderDiagnostics()
 }
 
 async function loadMcpStatus () {
@@ -1345,15 +1558,36 @@ async function loadMcpStatus () {
       mcpServersStatusEl.title = errors
         .map(name => `${name}: ${data.discovery.errors[name]}`)
         .join('\n')
+      setDiagnosticState('mcp', {
+        status: `${connected.length} live · ${errors.length} error`,
+        detail: errors
+          .map(name => `${name}: ${data.discovery.errors[name]}`)
+          .join(' | '),
+        tone: 'warn',
+      })
+      renderDiagnostics()
       return
     }
     mcpServersStatusEl.textContent = `${connected.length} connected`
     mcpServersStatusEl.className = connected.length ? 'agent-status-value live' : 'agent-status-value'
     mcpServersStatusEl.title = connected.join(', ')
+    setDiagnosticState('mcp', {
+      status: connected.length ? `${connected.length} connected` : 'No live servers',
+      detail: connected.length
+        ? `Live MCP discovery is currently available for: ${connected.join(', ')}.`
+        : 'No MCP servers are currently connected or advertising capabilities.',
+      tone: connected.length ? 'ok' : 'warn',
+    })
   } catch {
     mcpServersStatusEl.textContent = 'unavailable'
     mcpServersStatusEl.className = 'agent-status-value dead'
+    setDiagnosticState('mcp', {
+      status: 'Unavailable',
+      detail: 'The MCP discovery status endpoint could not be reached.',
+      tone: 'err',
+    })
   }
+  renderDiagnostics()
 }
 
 /* ── Helpers ──────────────────────────────────────────────────────────────── */
@@ -1384,32 +1618,12 @@ async function updateSessionProfile (profile) {
 
   session.profileId = normalizeSessionProfile(profile)
   const profileId = session.profileId
-  const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
+  const profileConfig = ensureProfileConfig(profileId)
   const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
-  const secretScopeKey = getSecretScopeKey(profileId, providerId)
-
-  if (!config.profiles[profileId]) {
-    config.profiles[profileId] = profileConfig
-  }
-
-  if (!Object.prototype.hasOwnProperty.call(providerSecrets, secretScopeKey)) {
-    try {
-      providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
-    } catch (err) {
-      console.error('Failed to load provider API key', err)
-      providerSecrets[secretScopeKey] = ''
-      setConnectivityStatus(err.message, 'err')
-    }
-  }
-
-  maxIterInput.value = profileConfig.maxIterations || DEFAULT_CONFIG.maxIterations
-  thinkInput.checked = Boolean(profileConfig.think)
-  systemPromptInput.value = profileConfig.systemPrompt || ''
+  await ensureProviderSecretLoaded(profileId, providerId)
   await persistSessionsSafely()
   renderSessions()
-  renderChat()
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
+  renderCurrentView()
 }
 
 function resizeTextarea () {
@@ -1450,8 +1664,7 @@ async function init () {
   }
 
   for (const profileId of Object.keys(SESSION_PROFILES)) {
-    const profileConfig = config.profiles[profileId] || buildDefaultProfileConfig(profileId)
-    config.profiles[profileId] = profileConfig
+    const profileConfig = ensureProfileConfig(profileId)
 
     Object.keys(PROVIDERS).forEach(providerId => {
       profileConfig.providerConfigs[providerId] = profileConfig.providerConfigs[providerId] || {
@@ -1461,19 +1674,14 @@ async function init () {
     })
 
     const providerId = profileConfig.providerId || DEFAULT_CONFIG.providerId
-    const secretScopeKey = getSecretScopeKey(profileId, providerId)
-    providerSecrets[secretScopeKey] = await loadScopedProviderKey(profileId, providerId) || ''
+    await ensureProviderSecretLoaded(profileId, providerId)
   }
-
-  const currentProfileConfig = getCurrentProfileConfig()
-  maxIterInput.value = currentProfileConfig.maxIterations
-  thinkInput.checked = currentProfileConfig.think
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
 
   await persistSessions()
   renderSessions()
-  renderChat()
+  renderCurrentView()
+  setProfileSaveStatus('Ready')
+  setMcpSaveStatus('Ready')
   setLoading(false)
 }
 
@@ -1491,13 +1699,9 @@ init().catch(err => {
 
   populateProviderOptions()
   populateProfileOptions()
-  const currentProfileConfig = getCurrentProfileConfig()
-  maxIterInput.value = currentProfileConfig.maxIterations
-  thinkInput.checked = currentProfileConfig.think
-  refreshProviderSettingsUI()
-  refreshProviderBadges()
-
   renderSessions()
-  renderChat()
+  renderCurrentView()
+  setProfileSaveStatus('Ready')
+  setMcpSaveStatus('Ready')
   setLoading(false)
 })
