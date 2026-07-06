@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable
 
 
 SSEEventCallback = Callable[[str, Any], None]
+STREAM_REQUEST_TIMEOUT_SECONDS = 90
 
 
 def _empty_choice(index: int) -> dict[str, Any]:
@@ -205,5 +206,5 @@ def stream_chat_completion(
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
     )
-    with urllib.request.urlopen(request) as response:
+    with urllib.request.urlopen(request, timeout=STREAM_REQUEST_TIMEOUT_SECONDS) as response:
         return parse_chat_completions_sse(response, on_event=on_event)
