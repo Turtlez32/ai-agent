@@ -37,9 +37,11 @@ class AgentFlowTests(unittest.TestCase):
     def test_profile_local_tools_match_expected_sets(self) -> None:
         ollama_local_tools = list_tools_for_profile("ollama-local")
         ollama_cloud_tools = list_tools_for_profile("ollama-cloud")
+        reflection_tools = list_tools_for_profile("reflection")
 
         self.assertEqual([tool["function"]["name"] for tool in ollama_local_tools], [])
         self.assertEqual([tool["function"]["name"] for tool in ollama_cloud_tools], [])
+        self.assertEqual([tool["function"]["name"] for tool in reflection_tools], [])
 
     def test_blank_code_fence_counts_as_blank_response(self) -> None:
         self.assertTrue(is_effectively_blank_response("```json\n\n```"))

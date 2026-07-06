@@ -13,12 +13,12 @@ DEFAULT_SERVERS: dict[str, dict[str, Any]] = {
     "planmanager": {
         "enabled": False,
         "url": "https://plans.turtlez.au/api/mcp",
-        "profiles": ["ollama-local", "ollama-cloud"],
+        "profiles": ["ollama-local", "ollama-cloud", "reflection"],
     },
     "homelab": {
         "enabled": False,
         "url": "http://10.3.40.23:8000/mcp",
-        "profiles": ["ollama-local", "ollama-cloud"],
+        "profiles": ["ollama-local", "ollama-cloud", "reflection"],
     },
 }
 SERVER_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
