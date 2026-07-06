@@ -23,5 +23,6 @@ Thumbs.db
 # Env / secrets
 .env
 .env.*
-__pycache__/*.pyc
-__pycache__/**/*.pyc
+__pycache__/
+*.pyc
+.cache/
