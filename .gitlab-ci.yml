@@ -6,6 +6,7 @@ stages:
 variables:
   ELECTRON_BUILDER_CACHE: "$CI_PROJECT_DIR/.cache/electron-builder"
   NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.cache/npm"
+  PYTHONPYCACHEPREFIX: "$CI_PROJECT_DIR/.cache/pycache"
 
 default:
   tags:
@@ -39,8 +40,11 @@ verify:
   script:
     - npm ci
     - node --check main.js
+    - node --check preload.js
     - node --check renderer.js
-    - python3 -m py_compile openai_chat_stream.py homelab_agent.py homelab_api.py homelab_mcp_server.py
+    - find . -maxdepth 1 -type f -name '*.py' ! -name 'test_*.py' -print | sort
+    - find . -maxdepth 1 -type f -name '*.py' ! -name 'test_*.py' -exec python3 -m py_compile {} +
+    - python3 -m unittest discover -v
 
 build_macos:
   stage: build
