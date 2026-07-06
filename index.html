@@ -84,6 +84,8 @@
     .new-session-btn[data-profile="ollama-local"]:hover { background: rgba(118,214,183,0.16); box-shadow: 0 0 10px rgba(118,214,183,0.18); }
     .new-session-btn[data-profile="ollama-cloud"] { color: #7db4ff; border-color: rgba(125,180,255,0.28); background: rgba(125,180,255,0.08); }
     .new-session-btn[data-profile="ollama-cloud"]:hover { background: rgba(125,180,255,0.16); box-shadow: 0 0 10px rgba(125,180,255,0.18); }
+    .new-session-btn[data-profile="reflection"] { color: #ffb86b; border-color: rgba(255,184,107,0.28); background: rgba(255,184,107,0.08); }
+    .new-session-btn[data-profile="reflection"]:hover { background: rgba(255,184,107,0.16); box-shadow: 0 0 10px rgba(255,184,107,0.18); }
 
     .sidebar-section-label {
       padding: 10px 16px 5px;
@@ -413,6 +415,11 @@
       border-color: rgba(125,180,255,0.45);
       background: rgba(125,180,255,0.12);
       box-shadow: 0 0 0 1px rgba(125,180,255,0.16), 0 16px 40px rgba(0,0,0,0.12);
+    }
+    .settings-profile-pill.active[data-profile="reflection"] {
+      border-color: rgba(255,184,107,0.45);
+      background: rgba(255,184,107,0.12);
+      box-shadow: 0 0 0 1px rgba(255,184,107,0.16), 0 16px 40px rgba(0,0,0,0.12);
     }
     .settings-profile-pill-title {
       font-size: 13px;
@@ -1064,6 +1071,7 @@
     <div class="new-session-row">
       <button class="new-session-btn" data-profile="ollama-local" type="button" aria-label="New Ollama local session" title="New Ollama Local Session">🖥</button>
       <button class="new-session-btn" data-profile="ollama-cloud" type="button" aria-label="New Ollama cloud session" title="New Ollama Cloud Session">☁</button>
+      <button class="new-session-btn" data-profile="reflection" type="button" aria-label="New reflection session" title="New Reflection Session">✦</button>
     </div>
 
     <div class="sidebar-section-label">Sessions</div>
@@ -1193,7 +1201,7 @@
           <section class="settings-card">
             <div class="settings-card-header">
               <div class="settings-card-title">Active Profile</div>
-              <div class="settings-card-copy">Choose the environment you are configuring. <strong>Ollama Local</strong> and <strong>Ollama Cloud</strong> keep separate provider settings while sharing the same app shell.</div>
+              <div class="settings-card-copy">Choose the environment you are configuring. <strong>Ollama Local</strong>, <strong>Ollama Cloud</strong>, and <strong>Reflection</strong> keep separate provider settings while sharing the same app shell.</div>
             </div>
             <div class="settings-stack">
               <div class="settings-profile-pills" id="settings-profile-pills">
@@ -1204,6 +1212,10 @@
                 <button class="settings-profile-pill" data-profile="ollama-cloud" type="button">
                   <div class="settings-profile-pill-title">Ollama Cloud</div>
                   <div class="settings-profile-pill-copy">External cloud endpoint, with its own base URL, credentials, and model selection.</div>
+                </button>
+                <button class="settings-profile-pill" data-profile="reflection" type="button">
+                  <div class="settings-profile-pill-title">Reflection</div>
+                  <div class="settings-profile-pill-copy">Interview-style reflection profile on Ollama Cloud, with its own prompt, model, credentials, and attached tools.</div>
                 </button>
               </div>
               <div class="settings-profile-row">

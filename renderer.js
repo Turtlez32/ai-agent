@@ -34,6 +34,12 @@ const SESSION_PROFILES = {
     welcomeTitle: 'Ollama Cloud',
     welcomeText: 'Use this profile for Ollama Cloud. It keeps its own endpoint, API key, model, and MCP tool access separate from local.',
   },
+  reflection: {
+    name: 'Reflection',
+    placeholder: 'Start a guided reflection interview with Ollama Cloud…',
+    welcomeTitle: 'Reflection',
+    welcomeText: 'Use this profile for guided reflection sessions. It keeps its own Ollama Cloud endpoint, credentials, system prompt, and tool access separate from general chat.',
+  },
 }
 
 const DEFAULT_PROFILE_PROMPTS = {
@@ -51,11 +57,20 @@ const DEFAULT_PROFILE_PROMPTS = {
     'Answer directly and concisely.',
     'Do not expose your hidden reasoning.',
   ].join(' '),
+  reflection: [
+    'You are a calm, structured reflection interviewer.',
+    'This profile is used with Ollama Cloud for guided interview-style reflection sessions.',
+    'Ask one question at a time, listen to the user answer, and use prior answers as context for the next question.',
+    'Guide the conversation with concise, supportive questions instead of long explanations.',
+    'Use available MCP tools only when they help complete the workflow accurately.',
+    'Do not expose your hidden reasoning.',
+  ].join(' '),
 }
 
 const PROFILE_PROVIDER_DEFAULTS = {
   'ollama-local': 'ollama-local',
   'ollama-cloud': 'ollama-cloud',
+  reflection: 'ollama-cloud',
 }
 
 const DEFAULT_CONFIG = {
@@ -94,6 +109,8 @@ DEFAULT_CONFIG.profiles = Object.fromEntries(
 const DEFAULT_SESSION_PROFILE = 'ollama-local'
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
+const STREAM_FIRST_EVENT_TIMEOUT_MS = 15_000
+const STREAM_MAX_RETRIES = 1
 const PROMPT_HISTORY_STORAGE_KEY = 'agentdesk-prompt-history'
 const PROMPT_HISTORY_LIMIT = 100
 const MAX_ATTACHMENT_COUNT = 6
@@ -152,12 +169,12 @@ let mcpConfig = {
     planmanager: {
       enabled: false,
       url: 'https://plans.turtlez.au/api/mcp',
-      profiles: ['ollama-local', 'ollama-cloud'],
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
     homelab: {
       enabled: false,
       url: 'http://10.3.40.23:8000/mcp',
-      profiles: ['ollama-local', 'ollama-cloud'],
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
   },
 }
@@ -182,6 +199,17 @@ const diagnosticsState = {
     detail: 'Waiting for profile-scoped tool discovery.',
     tone: '',
   },
+}
+
+class StreamInterruptedError extends Error {
+  constructor (message, options = {}) {
+    super(message)
+    this.name = 'StreamInterruptedError'
+    this.code = options.code || 'stream_interrupted'
+    this.retryable = Boolean(options.retryable)
+    this.hasVisibleContent = Boolean(options.hasVisibleContent)
+    this.hasToolActivity = Boolean(options.hasToolActivity)
+  }
 }
 
 /* ── DOM refs ─────────────────────────────────────────────────────────────── */
@@ -1358,39 +1386,72 @@ async function handleSend () {
       return
     }
 
-    const res = await fetch(`${API_BASE}/chat/stream`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        prompt: composedPrompt,
-        model:          activeProviderConfig.model,
-        base_url:       activeProviderConfig.baseUrl,
-        profile:        profileId,
-        api_key:        apiKey,
-        system_prompt:  systemPrompt,
-        max_iterations: currentProfileConfig.maxIterations,
-        think:          currentProfileConfig.think,
-        messages:       buildApiConversationMessages(session),
-      }),
-      signal: abortController.signal,
-    })
-
-    removeTyping()
-
-    if (!res.ok) {
-      streamBubble.remove()
-      const text = await res.text()
-      pushAgentMsg(session, `API error ${res.status}: ${text}`, [])
-      await notifyIfLongRunning({
-        prompt,
-        content: `API error ${res.status}: ${text}`,
-        startedAt,
-        ok: false,
-      })
-      return
+    const requestBody = {
+      prompt: composedPrompt,
+      model:          activeProviderConfig.model,
+      base_url:       activeProviderConfig.baseUrl,
+      profile:        profileId,
+      api_key:        apiKey,
+      system_prompt:  systemPrompt,
+      max_iterations: currentProfileConfig.maxIterations,
+      think:          currentProfileConfig.think,
+      messages:       buildApiConversationMessages(session),
     }
 
-    const data = await consumeChatStream(res, streamBubble)
+    let data = null
+    for (let attempt = 0; attempt <= STREAM_MAX_RETRIES; attempt += 1) {
+      const res = await fetch(`${API_BASE}/chat/stream`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: abortController.signal,
+      })
+
+      removeTyping()
+
+      if (!res.ok) {
+        streamBubble.remove()
+        const text = await res.text()
+        pushAgentMsg(session, `API error ${res.status}: ${text}`, [])
+        await notifyIfLongRunning({
+          prompt,
+          content: `API error ${res.status}: ${text}`,
+          startedAt,
+          ok: false,
+        })
+        return
+      }
+
+      try {
+        data = await consumeChatStream(res, streamBubble)
+        break
+      } catch (err) {
+        if (err.name === 'AbortError') throw err
+
+        const shouldRetry = err instanceof StreamInterruptedError &&
+          err.retryable &&
+          !err.hasVisibleContent &&
+          !err.hasToolActivity &&
+          attempt < STREAM_MAX_RETRIES &&
+          !abortController.signal.aborted
+
+        if (!shouldRetry) throw err
+
+        streamBubble.syncFinalState({ content: '', toolEvents: [], modelEvents: [] })
+        setToolbarStatus('Stream stalled. Retrying once…', { tone: 'warn' })
+        pulseInputProgress({ label: 'Stream stalled. Retrying…', speedMs: 120 })
+      }
+    }
+
+    if (!data) {
+      throw new StreamInterruptedError('Streaming request failed after retry.', {
+        code: 'stream_retry_exhausted',
+        retryable: false,
+        hasVisibleContent: streamBubble.getState().content.trim().length > 0,
+        hasToolActivity: streamBubble.getState().toolEvents.length > 0,
+      })
+    }
+
     const answer = data.answer || streamBubble.getState().content || '(no answer)'
     const toolEvents = data.tool_events || streamBubble.getState().toolEvents || []
     const modelEvents = data.model_events || streamBubble.getState().modelEvents || []
@@ -1434,9 +1495,35 @@ async function consumeChatStream (res, streamBubble) {
   const decoder = new TextDecoder()
   let buffer = ''
   let finalData = null
+  let sawActivity = false
+
+  async function readNextChunk () {
+    if (sawActivity) {
+      return reader.read()
+    }
+
+    let timeoutId = null
+    try {
+      return await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new StreamInterruptedError('The model stream stalled before the first event arrived.', {
+              code: 'stream_first_event_timeout',
+              retryable: true,
+              hasVisibleContent: streamBubble.getState().content.trim().length > 0,
+              hasToolActivity: streamBubble.getState().toolEvents.length > 0,
+            }))
+          }, STREAM_FIRST_EVENT_TIMEOUT_MS)
+        }),
+      ])
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId)
+    }
+  }
 
   while (true) {
-    const { value, done } = await reader.read()
+    const { value, done } = await readNextChunk()
     if (done) break
 
     buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
@@ -1448,24 +1535,33 @@ async function consumeChatStream (res, streamBubble) {
       if (!event) continue
 
       if (event.event === 'content.delta') {
+        sawActivity = true
         pulseInputProgress({ label: 'Streaming answer…', speedMs: 90 })
         streamBubble.appendContent(event.data?.delta || '')
       } else if (event.event === 'model.progress') {
+        sawActivity = true
         const progressLabel = [event.data?.label || event.data?.tool_name || 'Provider progress', event.data?.status].filter(Boolean).join(' · ')
         pulseInputProgress({ label: progressLabel, speedMs: 82 })
         streamBubble.addModelEvent(event.data || {})
       } else if (event.event === 'tool.event') {
+        sawActivity = true
         const toolLabel = event.data?.display_name
           ? `Tool · ${event.data.display_name}`
           : (event.data?.tool_name ? `Tool · ${event.data.tool_name}` : 'Tool result received')
         pulseInputProgress({ label: toolLabel, speedMs: 76 })
         streamBubble.addToolEvent(event.data || {})
       } else if (event.event === 'done') {
+        sawActivity = true
         pulseInputProgress({ label: 'Finalizing response…', speedMs: 105 })
         finalData = event.data || {}
       } else if (event.event === 'error') {
         pulseInputProgress({ label: 'Stream error', speedMs: 130 })
-        throw new Error(event.data?.error?.message || 'Streaming request failed.')
+        throw new StreamInterruptedError(event.data?.error?.message || 'Streaming request failed.', {
+          code: event.data?.error?.type || 'stream_error',
+          retryable: !sawActivity && streamBubble.getState().toolEvents.length === 0,
+          hasVisibleContent: streamBubble.getState().content.trim().length > 0,
+          hasToolActivity: streamBubble.getState().toolEvents.length > 0,
+        })
       }
     }
   }
@@ -1473,12 +1569,18 @@ async function consumeChatStream (res, streamBubble) {
   if (buffer.trim()) {
     const trailingEvent = parseSSEBlock(buffer)
     if (trailingEvent?.event === 'done') {
+      sawActivity = true
       finalData = trailingEvent.data || {}
     }
   }
 
   if (!finalData) {
-    throw new Error('Streaming response finished without a final payload.')
+    throw new StreamInterruptedError('Streaming response finished without a final payload.', {
+      code: 'stream_missing_final_payload',
+      retryable: !sawActivity && streamBubble.getState().toolEvents.length === 0,
+      hasVisibleContent: streamBubble.getState().content.trim().length > 0,
+      hasToolActivity: streamBubble.getState().toolEvents.length > 0,
+    })
   }
   return finalData
 }
@@ -1748,12 +1850,12 @@ async function saveMcpSettings () {
       planmanager: {
         enabled: planManagerEnabledInput.checked,
         url: planManagerUrlInput.value.trim() || 'https://plans.turtlez.au/api/mcp',
-        profiles: ['ollama-local', 'ollama-cloud'],
+        profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
       },
       homelab: {
         enabled: homelabMcpEnabledInput.checked,
         url: homelabMcpUrlInput.value.trim() || 'http://10.3.40.23:8000/mcp',
-        profiles: ['ollama-local', 'ollama-cloud'],
+        profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
       },
     },
   }

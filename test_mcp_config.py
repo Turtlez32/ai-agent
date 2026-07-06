@@ -59,7 +59,7 @@ class MCPConfigTests(unittest.TestCase):
 
         server = load_mcp_config(path, {})["planmanager"]
 
-        self.assertEqual(server.profiles, ("ollama-local", "ollama-cloud"))
+        self.assertEqual(server.profiles, ("ollama-local", "ollama-cloud", "reflection"))
 
     def test_token_is_never_read_from_the_config_document(self):
         path = self.write_config({

@@ -21,12 +21,12 @@ const DEFAULT_MCP_CONFIG = {
     planmanager: {
       enabled: false,
       url: 'https://plans.turtlez.au/api/mcp',
-      profiles: ['ollama-local', 'ollama-cloud'],
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
     homelab: {
       enabled: false,
       url: 'http://10.3.40.23:8000/mcp',
-      profiles: ['ollama-local', 'ollama-cloud'],
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
   },
 }

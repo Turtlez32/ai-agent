@@ -10,7 +10,8 @@ This repository owns the UI, chat/session state, provider configuration, secure 
 AgentDesk on macOS
 ├── OpenAI-compatible providers
 │   ├── Ollama Local
-│   └── Ollama Cloud
+│   ├── Ollama Cloud
+│   └── Reflection profile on Ollama Cloud
 └── MCP Streamable HTTP servers
     ├── PlanManager (hosted HTTPS)
     └── AI-MCP (private LAN / WireGuard)
@@ -53,8 +54,8 @@ Provider API keys are encrypted through Electron `safeStorage`.
 
 Built-in server defaults:
 
-- PlanManager: `https://plans.turtlez.au/api/mcp`, available to the `ollama-local` and `ollama-cloud` profiles.
-- Homelab: `http://10.3.40.23:8000/mcp`, available to the `ollama-local` and `ollama-cloud` profiles.
+- PlanManager: `https://plans.turtlez.au/api/mcp`, available to the `ollama-local`, `ollama-cloud`, and `reflection` profiles.
+- Homelab: `http://10.3.40.23:8000/mcp`, available to the `ollama-local`, `ollama-cloud`, and `reflection` profiles.
 
 Both are disabled until enabled in Settings and require independently stored bearer tokens.
 
@@ -79,7 +80,7 @@ Additional MCP servers can be added to the non-secret `agentdesk-mcp.json` file 
 }
 ```
 
-Server names must contain lowercase letters, numbers, underscores, or hyphens. A profile may be `ollama-local`, `ollama-cloud`, or `*`.
+Server names must contain lowercase letters, numbers, underscores, or hyphens. A profile may be `ollama-local`, `ollama-cloud`, `reflection`, or `*`.
 
 Secrets are never read from this file. Built-in server tokens are managed in Settings. Future UI work can add arbitrary-server token management without changing the Python adapter.
 
@@ -87,6 +88,7 @@ Secrets are never read from this file. Built-in server tokens are managed in Set
 
 - Ollama Local: local or homelab Ollama-compatible endpoint, with its own saved base URL, model, and API key.
 - Ollama Cloud: external Ollama Cloud endpoint, with its own saved base URL, model, and API key.
+- Reflection: a guided interview-style profile that defaults to Ollama Cloud and keeps its own saved prompt, base URL, model, and API key.
 
 Each profile stores settings separately, so local and cloud connections can point at different endpoints and use different models at the same time.
 

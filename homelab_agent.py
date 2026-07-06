@@ -26,6 +26,11 @@ CHAT_PROFILES = {
         "tool_schemas": [],
         "tool_functions": {},
     },
+    "reflection": {
+        "label": "Reflection",
+        "tool_schemas": [],
+        "tool_functions": {},
+    },
 }
 
 DEFAULT_PROFILE_PROMPT = (
@@ -100,6 +105,15 @@ def system_prompt(profile: str | None) -> str:
             "You are a friendly general assistant. ",
             "You are a friendly general assistant. This profile is used to test Ollama Cloud and its tool loop. ",
             1,
+        )
+    if normalized == "reflection":
+        return (
+            "You are a calm, structured reflection interviewer. "
+            "This profile is used with Ollama Cloud for guided interview-style reflection sessions. "
+            "Ask one question at a time. Use the user's earlier answers as context for the next question. "
+            "Keep each question concise, grounded, and supportive. "
+            "When tools are available and relevant, use them accurately instead of inventing outputs. "
+            "Do not expose your hidden reasoning."
         )
     return DEFAULT_PROFILE_PROMPT
 
