@@ -109,7 +109,8 @@ DEFAULT_CONFIG.profiles = Object.fromEntries(
 const DEFAULT_SESSION_PROFILE = 'ollama-local'
 
 const LONG_RUNNING_NOTIFICATION_MS = 15_000
-const STREAM_FIRST_EVENT_TIMEOUT_MS = 15_000
+const STREAM_CONNECT_TIMEOUT_MS = 30_000
+const STREAM_ACTIVITY_TIMEOUT_MS = 30_000
 const STREAM_MAX_RETRIES = 1
 const PROMPT_HISTORY_STORAGE_KEY = 'agentdesk-prompt-history'
 const PROMPT_HISTORY_LIMIT = 100
@@ -1495,6 +1496,7 @@ async function consumeChatStream (res, streamBubble) {
   const decoder = new TextDecoder()
   let buffer = ''
   let finalData = null
+  let sawConnection = false
   let sawActivity = false
 
   async function readNextChunk () {
@@ -1502,19 +1504,27 @@ async function consumeChatStream (res, streamBubble) {
       return reader.read()
     }
 
+    const timeoutMs = sawConnection ? STREAM_ACTIVITY_TIMEOUT_MS : STREAM_CONNECT_TIMEOUT_MS
+    const errorMessage = sawConnection
+      ? 'The stream connected, but the model did not send activity in time.'
+      : 'The model stream did not establish in time.'
+    const errorCode = sawConnection
+      ? 'stream_activity_timeout'
+      : 'stream_connect_timeout'
+
     let timeoutId = null
     try {
       return await Promise.race([
         reader.read(),
         new Promise((_, reject) => {
           timeoutId = setTimeout(() => {
-            reject(new StreamInterruptedError('The model stream stalled before the first event arrived.', {
-              code: 'stream_first_event_timeout',
+            reject(new StreamInterruptedError(errorMessage, {
+              code: errorCode,
               retryable: true,
               hasVisibleContent: streamBubble.getState().content.trim().length > 0,
               hasToolActivity: streamBubble.getState().toolEvents.length > 0,
             }))
-          }, STREAM_FIRST_EVENT_TIMEOUT_MS)
+          }, timeoutMs)
         }),
       ])
     } finally {
@@ -1534,16 +1544,26 @@ async function consumeChatStream (res, streamBubble) {
       const event = parseSSEBlock(part)
       if (!event) continue
 
-      if (event.event === 'content.delta') {
+      if (event.event === 'status') {
+        sawConnection = true
+        const statusLabel = event.data?.status === 'started'
+          ? 'Connected. Waiting for model…'
+          : 'Connected to stream…'
+        pulseInputProgress({ label: statusLabel, speedMs: 115 })
+        setToolbarStatus(statusLabel, { tone: 'warn' })
+      } else if (event.event === 'content.delta') {
+        sawConnection = true
         sawActivity = true
         pulseInputProgress({ label: 'Streaming answer…', speedMs: 90 })
         streamBubble.appendContent(event.data?.delta || '')
       } else if (event.event === 'model.progress') {
+        sawConnection = true
         sawActivity = true
         const progressLabel = [event.data?.label || event.data?.tool_name || 'Provider progress', event.data?.status].filter(Boolean).join(' · ')
         pulseInputProgress({ label: progressLabel, speedMs: 82 })
         streamBubble.addModelEvent(event.data || {})
       } else if (event.event === 'tool.event') {
+        sawConnection = true
         sawActivity = true
         const toolLabel = event.data?.display_name
           ? `Tool · ${event.data.display_name}`
@@ -1551,10 +1571,12 @@ async function consumeChatStream (res, streamBubble) {
         pulseInputProgress({ label: toolLabel, speedMs: 76 })
         streamBubble.addToolEvent(event.data || {})
       } else if (event.event === 'done') {
+        sawConnection = true
         sawActivity = true
         pulseInputProgress({ label: 'Finalizing response…', speedMs: 105 })
         finalData = event.data || {}
       } else if (event.event === 'error') {
+        sawConnection = true
         pulseInputProgress({ label: 'Stream error', speedMs: 130 })
         throw new StreamInterruptedError(event.data?.error?.message || 'Streaming request failed.', {
           code: event.data?.error?.type || 'stream_error',
@@ -1569,6 +1591,7 @@ async function consumeChatStream (res, streamBubble) {
   if (buffer.trim()) {
     const trailingEvent = parseSSEBlock(buffer)
     if (trailingEvent?.event === 'done') {
+      sawConnection = true
       sawActivity = true
       finalData = trailingEvent.data || {}
     }
