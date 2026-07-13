@@ -1159,7 +1159,6 @@ function renderToolEventsHtml (toolEvents = []) {
 
 function renderAgentBubbleInnerHtml (content, toolEvents = [], modelEvents = []) {
   return `
-    <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
     ${renderModelEventsHtml(modelEvents)}
     ${renderToolEventsHtml(toolEvents)}
     <div class="msg-bubble">${marked.parse(content || '')}</div>`
@@ -1201,7 +1200,6 @@ function showTyping () {
   el.id = 'typing-wrap'
   el.className = 'msg agent'
   el.innerHTML = `
-    <div class="msg-header"><div class="avatar agent-av">A</div>Agent</div>
     <div class="typing-indicator">
       <div class="dot"></div><div class="dot"></div><div class="dot"></div>
     </div>`
