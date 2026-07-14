@@ -114,7 +114,7 @@ class AgentFlowTests(unittest.TestCase):
 
         homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
         try:
-            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud", confirmed=True)
         finally:
             homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
 
@@ -153,7 +153,7 @@ class AgentFlowTests(unittest.TestCase):
 
         homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
         try:
-            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud", confirmed=True)
         finally:
             homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
 
@@ -179,7 +179,7 @@ class AgentFlowTests(unittest.TestCase):
 
         homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
         try:
-            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud", confirmed=True)
         finally:
             homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
 
@@ -214,7 +214,7 @@ class AgentFlowTests(unittest.TestCase):
         self.assertEqual(properties["Sleep Duration Hours"], 7.5)
         self.assertEqual(properties["Sleep Quality"], "Good")
         self.assertEqual(properties["Stress Level"], "Medium")
-        self.assertEqual(properties["Tags"], "Learning, New Tag")
+        self.assertEqual(properties["Tags"], "Learning")
         self.assertEqual(properties["Raw Notes"], "Completed the integration.")
         self.assertEqual(properties["Overall Rating"], "Excellent")
 
@@ -222,16 +222,47 @@ class AgentFlowTests(unittest.TestCase):
         properties = _daily_reflection_properties("Daily Reflection — 2026-07-14", json.dumps({"Overall Rating": "Great"}))
         self.assertEqual(properties["Overall Rating"], "⭐⭐⭐⭐ Great")
 
+    def test_daily_reflection_selects_are_normalized_and_tags_use_one_scalar_value(self) -> None:
+        properties = _daily_reflection_properties(
+            "Daily Reflection — 2026-07-14",
+            json.dumps({"Stress Level": "medium", "Tags": ["Family", "Work", "Reset"]}),
+        )
+
+        self.assertEqual(properties["Stress Level"], "Medium")
+        self.assertEqual(properties["Tags"], "Family")
+
     def test_daily_reflection_proposed_tags_stop_save_before_notion_calls(self) -> None:
         result = save_daily_reflection_to_notion(
             "Daily Reflection — 2026-07-14",
             json.dumps({"Tags": ["Work"], "Proposed New Tags": ["New Project", "New Project"]}),
             "ollama-cloud",
+            confirmed=True,
         )
 
         self.assertFalse(result["ok"])
         self.assertEqual(result["data"]["proposed_tags"], ["New Project"])
         self.assertIn("New Project", result["summary"])
+
+    def test_daily_reflection_requires_review_before_save(self) -> None:
+        content = json.dumps({"Date": "2026-07-14", "Mood": "Good"})
+        result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", content, "ollama-cloud")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["outcome"], "review_required")
+        self.assertEqual(json.loads(result["data"]["content"]), json.loads(content))
+
+    def test_review_normalizes_model_payload_keys_and_removes_placeholders(self) -> None:
+        result = save_daily_reflection_to_notion(
+            "Daily Reflection — 2026-07-14",
+            json.dumps({"date": "20260714", "main_events": "A productive day.", "mood": "Not provided", "work_notes": "Closed a task."}),
+            "ollama-cloud",
+        )
+        review_payload = json.loads(result["data"]["content"])
+
+        self.assertEqual(review_payload["Date"], "20260714")
+        self.assertEqual(review_payload["Main Events"], "A productive day.")
+        self.assertEqual(review_payload["Work Notes"], "Closed a task.")
+        self.assertNotIn("Mood", review_payload)
 
     def test_daily_reflection_prompt_explains_proposed_tags_workflow(self) -> None:
         prompt = build_system_message("reflection", "Use this tag allow list: Work, Family.")

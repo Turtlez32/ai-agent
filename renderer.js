@@ -119,6 +119,8 @@ const MCP_CONTEXT_PER_RESULT_LIMIT = 4_000
 const MCP_CONTEXT_PER_MESSAGE_LIMIT = 4_000
 const MAX_API_HISTORY_MESSAGES = 16
 const MAX_API_HISTORY_CHARACTERS = 20_000
+const MAX_REFLECTION_API_HISTORY_MESSAGES = 80
+const MAX_REFLECTION_API_HISTORY_CHARACTERS = 60_000
 
 function toApiMessageRole (role) {
   if (role === 'agent') return 'assistant'
@@ -127,6 +129,9 @@ function toApiMessageRole (role) {
 
 function buildApiConversationMessages (session) {
   if (!Array.isArray(session?.messages)) return []
+  const isReflection = getSessionProfileId(session) === 'reflection'
+  const historyMessageLimit = isReflection ? MAX_REFLECTION_API_HISTORY_MESSAGES : MAX_API_HISTORY_MESSAGES
+  const historyCharacterLimit = isReflection ? MAX_REFLECTION_API_HISTORY_CHARACTERS : MAX_API_HISTORY_CHARACTERS
 
   const recentMessages = session.messages
     .filter(message => ['user', 'agent', 'assistant'].includes(message?.role))
@@ -140,8 +145,8 @@ function buildApiConversationMessages (session) {
     .filter(message => message.content)
 
   const selected = []
-  let remaining = MAX_API_HISTORY_CHARACTERS
-  for (const message of recentMessages.slice(-MAX_API_HISTORY_MESSAGES).reverse()) {
+  let remaining = historyCharacterLimit
+  for (const message of recentMessages.slice(-historyMessageLimit).reverse()) {
     if (message.content.length > remaining && selected.length > 0) continue
     selected.push({
       ...message,
@@ -283,6 +288,7 @@ const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
+const reflectionProgressEl = document.getElementById('reflection-progress')
 const sessionTitleInputEl = document.getElementById('session-title-input')
 const sessionTitleEditBtnEl = document.getElementById('session-title-edit-btn')
 const sessionProfileEl = document.getElementById('session-profile')
@@ -932,6 +938,14 @@ function syncChatHeader (session) {
   const profileId = getSessionProfileId(session)
   sessionProfileEl.value = profileId
   userInput.placeholder = getProfileDefinition(session.profileId).placeholder
+  const reflectionTurns = Array.isArray(session.messages)
+    ? session.messages.filter(message => message.role === 'user').length
+    : 0
+  const isReflection = profileId === 'reflection'
+  reflectionProgressEl.classList.toggle('visible', isReflection)
+  reflectionProgressEl.textContent = isReflection
+    ? (reflectionTurns ? `Guided reflection · Check-in ${reflectionTurns}` : 'Guided reflection · Ready to begin')
+    : ''
 }
 
 function renderSettingsView () {
@@ -1210,6 +1224,27 @@ function renderToolEventsHtml (toolEvents = []) {
     const pageLink = pageUrl
       ? `<a class="tool-result-link" href="${esc(pageUrl)}" target="_blank" rel="noreferrer">Open in Notion ↗</a>`
       : ''
+    if (te.tool_name === 'save_daily_reflection_to_notion' && saveOutcome === 'review_required') {
+      const title = String(te.result?.data?.title || '').trim()
+      const content = String(te.result?.data?.content || '').trim()
+      let formattedContent = content
+      try { formattedContent = JSON.stringify(JSON.parse(content), null, 2) } catch {}
+      return `
+        <section class="reflection-outcome-card pending" data-reflection-title="${esc(title)}">
+          <div class="reflection-outcome-title">Review your reflection</div>
+          <div class="reflection-outcome-copy">Edit anything you need, then approve it for saving to Notion.</div>
+          <textarea class="reflection-review-json" aria-label="Reflection payload to save">${esc(formattedContent)}</textarea>
+          <div class="reflection-review-actions"><button class="reflection-review-save" type="button">Approve & save to Notion</button></div>
+        </section>`
+    }
+    if (te.tool_name === 'save_daily_reflection_to_notion' && saveStatus) {
+      return `
+        <section class="reflection-outcome-card">
+          <div class="reflection-outcome-title">${esc(saveStatus)}</div>
+          <div class="reflection-outcome-copy">${esc(detail)}</div>
+          ${pageLink}
+        </section>`
+    }
 
     return `
       <div class="tool-block">
@@ -1222,6 +1257,66 @@ function renderToolEventsHtml (toolEvents = []) {
         ${pageLink}
       </div>`
   }).join('')
+}
+
+function hasReflectionSaveEvent (toolEvents = []) {
+  return toolEvents.some(event => event?.tool_name === 'save_daily_reflection_to_notion')
+}
+
+function replacePendingReflectionReview (session, title, toolEvent) {
+  for (const message of [...session.messages].reverse()) {
+    if (message.role !== 'agent' || !Array.isArray(message.toolEvents)) continue
+    const event = message.toolEvents.find(item =>
+      item?.tool_name === 'save_daily_reflection_to_notion' &&
+      item?.result?.data?.outcome === 'review_required' &&
+      String(item?.result?.data?.title || '').trim() === title
+    )
+    if (!event) continue
+    Object.assign(event, toolEvent)
+    void persistSessionsSafely()
+    return true
+  }
+  return false
+}
+
+async function approveReflectionReview (button) {
+  const card = button.closest('.reflection-outcome-card')
+  const title = String(card?.dataset.reflectionTitle || '').trim()
+  const content = String(card?.querySelector('.reflection-review-json')?.value || '').trim()
+  const session = getSession(currentId)
+  if (!title || !content || !session) return
+
+  try { JSON.parse(content) } catch {
+    setToolbarStatus('The reflection payload must be valid JSON before it can be saved.', { tone: 'err' })
+    return
+  }
+
+  button.disabled = true
+  button.textContent = 'Saving…'
+  try {
+    const response = await fetch(`${API_BASE}/tools/run`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tool_name: 'save_daily_reflection_to_notion', arguments: { title, content, confirmed: true }, profile: getSessionProfileId(session) }),
+    })
+    const data = await response.json()
+    const answer = data.summary || (data.ok ? 'Saved to Notion.' : 'Could not save the reflection.')
+    if (!data.ok || !data.tool_event) {
+      button.disabled = false
+      button.textContent = 'Save failed — try again'
+      setToolbarStatus(answer, { tone: 'err' })
+      return
+    }
+    replacePendingReflectionReview(session, title, data.tool_event)
+    const replacement = document.createElement('div')
+    replacement.innerHTML = renderToolEventsHtml([data.tool_event])
+    const completedCard = replacement.firstElementChild
+    if (completedCard) card.replaceWith(completedCard)
+    setToolbarStatus(data.ok ? 'Reflection save confirmed.' : answer, { tone: data.ok ? 'ok' : 'err' })
+  } catch (err) {
+    setToolbarStatus(`Could not save the reflection: ${err.message}`, { tone: 'err' })
+    button.disabled = false
+    button.textContent = 'Approve & save to Notion'
+  }
 }
 
 function renderAgentBubbleInnerHtml (content, toolEvents = [], modelEvents = []) {
@@ -1247,6 +1342,7 @@ function renderUserAttachmentListHtml (attachments = []) {
 function addBubble (role, content, toolEvents = [], modelEvents = [], attachments = []) {
   const wrap = document.createElement('div')
   wrap.className = `msg ${role}`
+  if (role === 'agent' && hasReflectionSaveEvent(toolEvents)) wrap.classList.add('reflection-message')
 
   if (role === 'user') {
     wrap.innerHTML = `
@@ -1287,6 +1383,7 @@ function createStreamingAgentBubble () {
   }
 
   const render = () => {
+    wrap.classList.toggle('reflection-message', hasReflectionSaveEvent(state.toolEvents))
     wrap.innerHTML = renderAgentBubbleInnerHtml(state.content, state.toolEvents, state.modelEvents)
     scrollBottom()
   }
@@ -1747,6 +1844,10 @@ async function notifyIfLongRunning ({ prompt, content, startedAt, ok }) {
 /* ── Event listeners ──────────────────────────────────────────────────────── */
 
 sendBtn.addEventListener('click', handleSend)
+chatArea.addEventListener('click', event => {
+  const button = event.target.closest('.reflection-review-save')
+  if (button) void approveReflectionReview(button)
+})
 filePillBtn.addEventListener('click', () => { void handleFilePillClick() })
 toolsPillBtn.addEventListener('click', () => {
   if (toolsPopoverOpen) {

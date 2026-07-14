@@ -680,6 +680,7 @@
     }
     .msg.user  { align-self: flex-end;  align-items: flex-end; }
     .msg.agent { align-self: flex-start; align-items: flex-start; }
+    .msg.reflection-message { width: 100%; max-width: 100%; }
 
     .msg-header {
       display: flex; align-items: center; gap: 7px;
@@ -811,6 +812,16 @@
     .tool-result-status { color: var(--green); font-weight: 600; }
     .tool-result-link { color: var(--blue); text-decoration: none; width: fit-content; }
     .tool-result-link:hover { text-decoration: underline; }
+    .reflection-outcome-card { background: var(--bg-elevated); border: 1px solid var(--border); border-left: 3px solid var(--green); border-radius: var(--radius-lg); padding: 14px; width: 100%; max-width: 100%; display: flex; flex-direction: column; gap: 9px; }
+    .reflection-outcome-card.pending { border-left-color: var(--amber); }
+    .reflection-outcome-title { font-size: 14px; font-weight: 700; color: var(--text-primary); }
+    .reflection-outcome-copy { color: var(--text-sec); line-height: 1.45; }
+    .reflection-review-json { width: 100%; min-height: 180px; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius); background: rgba(0,0,0,0.25); color: var(--text-primary); padding: 10px; font: 12px/1.5 'Consolas', 'Fira Code', monospace; }
+    .reflection-review-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .reflection-review-save { border: 0; border-radius: 7px; background: var(--blue); color: #fff; padding: 8px 12px; font-weight: 700; cursor: pointer; }
+    .reflection-review-save:hover { background: var(--blue-dim); }
+    .reflection-progress { display: none; margin-top: 4px; color: var(--amber); font-size: 11px; font-weight: 700; letter-spacing: .3px; }
+    .reflection-progress.visible { display: block; }
 
     /* typing indicator */
     .typing-indicator {
@@ -1268,6 +1279,7 @@
       <div class="topbar">
         <div class="topbar-title-group">
           <div class="topbar-title" id="session-title">New Session</div>
+          <div class="reflection-progress" id="reflection-progress"></div>
           <input class="topbar-title-input" id="session-title-input" type="text" maxlength="120" aria-label="Edit session title" />
           <button class="topbar-edit-btn" id="session-title-edit-btn" type="button" aria-label="Rename session" title="Rename Session">✎</button>
         </div>
