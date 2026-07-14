@@ -149,6 +149,9 @@
     .status-dot.green { background: var(--green); box-shadow: 0 0 5px var(--green); }
     .status-dot.amber { background: var(--amber); }
     .status-dot.muted { background: var(--text-muted); }
+    .status-dot.working { background: var(--amber); box-shadow: 0 0 8px rgba(245,166,35,.7); animation: sessionPulse 1.05s ease-in-out infinite; }
+    .history-item-meta .session-activity { color: var(--amber); font-weight: 600; }
+    @keyframes sessionPulse { 50% { opacity: .35; transform: scale(.72); } }
 
     /* sidebar footer */
     .sidebar-footer { padding: 10px 12px 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
@@ -668,6 +671,14 @@
     }
     .welcome-card h2 { font-size: 20px; font-weight: 700; color: var(--text-primary); }
     .welcome-card p  { font-size: 13px; color: var(--text-sec); line-height: 1.6; }
+    .welcome-status { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 99px; color: var(--text-sec); font-size: 11px; font-weight: 700; }
+    .welcome-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+    .welcome-status.ready::before { background: var(--green); box-shadow: 0 0 7px var(--green); }
+    .welcome-status.error::before { background: var(--red); }
+    .chat-working { display: none; align-items: center; gap: 6px; color: var(--amber); font-size: 11px; font-weight: 700; }
+    .chat-working.visible { display: inline-flex; }
+    .chat-working::before { content: ''; width: 6px; height: 6px; border: 2px solid rgba(245,166,35,.35); border-top-color: var(--amber); border-radius: 50%; animation: spin .75s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
     /* messages */
     .msg {
@@ -780,7 +791,7 @@
 
     /* tool call block */
     .tool-block {
-      background: var(--bg-elevated); border: 1px solid var(--border);
+      background: color-mix(in srgb, var(--bg-elevated) 82%, transparent); border: 1px solid var(--border);
       border-left: 3px solid var(--blue); border-radius: var(--radius);
       padding: 9px 13px; display: flex; flex-direction: column; gap: 4px;
       font-family: 'Consolas', 'Fira Code', monospace; font-size: 12px;
@@ -796,7 +807,7 @@
     }
     .tool-block-label {
       font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px;
-      color: var(--blue); display: flex; align-items: center; gap: 6px;
+      color: var(--text-sec); display: flex; align-items: center; gap: 6px;
     }
     .tool-tick.ok  { color: var(--green); }
     .tool-tick.err { color: var(--red); }
@@ -812,6 +823,15 @@
     .tool-result-status { color: var(--green); font-weight: 600; }
     .tool-result-link { color: var(--blue); text-decoration: none; width: fit-content; }
     .tool-result-link:hover { text-decoration: underline; }
+    .tool-error-details { color: var(--text-muted); }
+    .tool-error-details summary { cursor: pointer; color: var(--text-sec); }
+    .tool-error-details pre { margin-top: 6px; }
+    .tool-activity-details { width: 100%; color: var(--text-muted); font-family: 'Consolas', 'Fira Code', monospace; font-size: 11px; }
+    .tool-activity-details summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+    .tool-activity-details summary::-webkit-details-marker { display: none; }
+    .tool-activity-details summary::before { content: '›'; color: var(--blue); font-size: 16px; line-height: 1; transition: transform .15s; }
+    .tool-activity-details[open] summary::before { transform: rotate(90deg); }
+    .tool-activity-details pre { margin: 7px 0 0 20px; white-space: pre-wrap; color: var(--text-sec); }
     .reflection-outcome-card { background: var(--bg-elevated); border: 1px solid var(--border); border-left: 3px solid var(--green); border-radius: var(--radius-lg); padding: 14px; width: 100%; max-width: 100%; display: flex; flex-direction: column; gap: 9px; }
     .reflection-outcome-card.pending { border-left-color: var(--amber); }
     .reflection-outcome-title { font-size: 14px; font-weight: 700; color: var(--text-primary); }
@@ -1265,6 +1285,14 @@
           <span class="agent-status-label">MCP Servers</span>
           <span class="agent-status-value" id="mcp-servers-status">—</span>
         </div>
+        <div class="agent-status-row">
+          <span class="agent-status-label">Notion</span>
+          <span class="agent-status-value" id="notion-status-value">Checking…</span>
+        </div>
+        <div class="agent-status-row">
+          <span class="agent-status-label">Last save</span>
+          <span class="agent-status-value" id="notion-last-save-value">—</span>
+        </div>
       </div>
 
       <!-- Settings navigation -->
@@ -1280,6 +1308,7 @@
         <div class="topbar-title-group">
           <div class="topbar-title" id="session-title">New Session</div>
           <div class="reflection-progress" id="reflection-progress"></div>
+          <div class="chat-working" id="chat-working">Working</div>
           <input class="topbar-title-input" id="session-title-input" type="text" maxlength="120" aria-label="Edit session title" />
           <button class="topbar-edit-btn" id="session-title-edit-btn" type="button" aria-label="Rename session" title="Rename Session">✎</button>
         </div>
@@ -1292,8 +1321,9 @@
         <div class="welcome-card" id="welcome-msg">
           <div class="welcome-icon">A</div>
           <h2>AgentDesk</h2>
-          <p>Choose either Ollama Local or Ollama Cloud.<br>
-             Each session keeps its own endpoint, model, and attached MCP tools.</p>
+          <p>Start a conversation, open a guided reflection, or connect a provider in Settings.<br>
+             Your sessions, tools, and connections stay clearly separated.</p>
+          <div class="welcome-status" id="welcome-status">Preparing AgentDesk…</div>
         </div>
 
       </div>
