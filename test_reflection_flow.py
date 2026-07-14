@@ -3,11 +3,18 @@ import unittest
 
 import homelab_agent
 from homelab_agent import (
+    build_system_message,
+    _daily_reflection_properties,
     execute_named_tool,
     is_effectively_blank_response,
+    is_terminal_workflow_failure,
+    latest_tool_failure_summary,
     list_tools_for_profile,
     normalize_conversation_messages,
     summarize_tool_events,
+    normalize_notion_page_arguments,
+    save_daily_reflection_to_notion,
+    validate_mcp_tool_arguments,
 )
 
 
@@ -39,12 +46,215 @@ class AgentFlowTests(unittest.TestCase):
         ollama_cloud_tools = list_tools_for_profile("ollama-cloud")
         reflection_tools = list_tools_for_profile("reflection")
 
-        self.assertEqual([tool["function"]["name"] for tool in ollama_local_tools], [])
-        self.assertEqual([tool["function"]["name"] for tool in ollama_cloud_tools], [])
-        self.assertEqual([tool["function"]["name"] for tool in reflection_tools], [])
+        expected = ["save_daily_reflection_to_notion"]
+        self.assertEqual([tool["function"]["name"] for tool in ollama_local_tools], expected)
+        self.assertEqual([tool["function"]["name"] for tool in ollama_cloud_tools], expected)
+        self.assertEqual([tool["function"]["name"] for tool in reflection_tools], expected)
 
     def test_blank_code_fence_counts_as_blank_response(self) -> None:
         self.assertTrue(is_effectively_blank_response("```json\n\n```"))
+
+    def test_custom_system_prompt_keeps_mcp_schema_safety_rules(self) -> None:
+        prompt = build_system_message("ollama-cloud", "Write useful pages.")
+        self.assertIn("strict contract", prompt)
+        self.assertIn("never an array", prompt)
+
+    def test_notion_page_properties_reject_arrays_before_remote_call(self) -> None:
+        with self.assertRaisesRegex(ValueError, '"Tags".*must be a scalar'):
+            validate_mcp_tool_arguments(
+                "mcp__notion__notion-create-pages",
+                {"pages": [{"properties": {"Tags": ["work", "urgent"]}}]},
+            )
+
+    def test_notion_date_property_requires_expanded_keys_before_remote_call(self) -> None:
+        with self.assertRaisesRegex(ValueError, 'date:Date:start'):
+            validate_mcp_tool_arguments(
+                "mcp__notion__notion-create-pages",
+                {"pages": [{"properties": {"Date": "2026-07-14"}}]},
+            )
+
+    def test_notion_date_property_is_normalized_from_a_single_value(self) -> None:
+        arguments = normalize_notion_page_arguments(
+            "mcp__notion__notion-create-pages",
+            {"pages": [{"properties": {"Date": ["2026-07-14"]}}]},
+        )
+        properties = arguments["pages"][0]["properties"]
+        self.assertNotIn("Date", properties)
+        self.assertEqual(properties["date:Date:start"], "2026-07-14")
+        self.assertEqual(properties["date:Date:is_datetime"], 0)
+
+    def test_daily_reflection_writer_constructs_page_parent(self) -> None:
+        original_tool_functions = homelab_agent.REMOTE_MCP_ADAPTER.tool_functions
+        captured = {}
+
+        def fake_tool_functions(_profile, include_hidden_notion_tools=False):
+            def search(**_arguments):
+                return {
+                    "ok": True,
+                    "data": {"content": [{"text": json.dumps({
+                        "results": [{"id": "parent-page-id", "title": "Daily Reflection"}],
+                    })}]},
+                }
+
+            def create_pages(**arguments):
+                captured.update(arguments)
+                return {"ok": True, "data": {"pages": [{"id": "created-page-id", "url": "https://www.notion.so/created"}]}}
+
+            def fetch(**_arguments):
+                return {
+                    "ok": True,
+                    "data": {"text": '<parent-data-source url="collection://daily-reflections-id" name="Daily Reflections"/>'},
+                }
+
+            return {
+                "mcp__notion__notion-search": search,
+                "mcp__notion__notion-fetch": fetch,
+                "mcp__notion__notion-create-pages": create_pages,
+            }
+
+        homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
+        try:
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+        finally:
+            homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["outcome"], "created")
+        self.assertEqual(result["data"]["page"]["url"], "https://www.notion.so/created")
+        self.assertEqual(captured["parent"], {"data_source_id": "daily-reflections-id"})
+        self.assertEqual(captured["pages"][0]["properties"], {
+            "Name": "Daily Reflection — 2026-07-14",
+            "Captured By Agent": "__YES__",
+            "date:Date:start": "2026-07-14",
+            "date:Date:is_datetime": 0,
+        })
+
+    def test_daily_reflection_writer_does_not_create_duplicate_title(self) -> None:
+        original_tool_functions = homelab_agent.REMOTE_MCP_ADAPTER.tool_functions
+        create_calls = []
+
+        def fake_tool_functions(_profile, include_hidden_notion_tools=False):
+            def search(**arguments):
+                if arguments["query"] == "Daily Reflection — 2026-07-14":
+                    return {"ok": True, "data": {"content": [{"text": json.dumps({
+                        "results": [{"id": "existing-page", "title": "Daily Reflection — 2026-07-14", "url": "https://www.notion.so/existing"}],
+                    })}]}}
+                self.fail("The duplicate check should stop the workflow before parent lookup.")
+
+            def create_pages(**arguments):
+                create_calls.append(arguments)
+                return {"ok": True}
+
+            return {
+                "mcp__notion__notion-search": search,
+                "mcp__notion__notion-fetch": lambda **_arguments: self.fail("fetch should not run"),
+                "mcp__notion__notion-create-pages": create_pages,
+            }
+
+        homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
+        try:
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+        finally:
+            homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["data"]["outcome"], "already_exists")
+        self.assertEqual(result["data"]["page"]["id"], "existing-page")
+        self.assertEqual(create_calls, [])
+
+    def test_daily_reflection_writer_requires_notion_page_confirmation(self) -> None:
+        original_tool_functions = homelab_agent.REMOTE_MCP_ADAPTER.tool_functions
+
+        def fake_tool_functions(_profile, include_hidden_notion_tools=False):
+            def search(**arguments):
+                title = arguments["query"]
+                results = [] if title.startswith("Daily Reflection —") else [{"id": "parent-page-id", "title": "Daily Reflection"}]
+                return {"ok": True, "data": {"content": [{"text": json.dumps({"results": results})}]}}
+
+            return {
+                "mcp__notion__notion-search": search,
+                "mcp__notion__notion-fetch": lambda **_arguments: {"ok": True, "data": {"text": '<parent-data-source url="collection://daily-reflections-id"/>'}},
+                "mcp__notion__notion-create-pages": lambda **_arguments: {"ok": True, "data": {"pages": []}},
+            }
+
+        homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = fake_tool_functions
+        try:
+            result = save_daily_reflection_to_notion("Daily Reflection — 2026-07-14", "Entry", "ollama-cloud")
+        finally:
+            homelab_agent.REMOTE_MCP_ADAPTER.tool_functions = original_tool_functions
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"]["type"], "notion_save_unconfirmed")
+
+    def test_daily_reflection_payload_maps_to_visible_database_fields(self) -> None:
+        properties = _daily_reflection_properties(
+            "Daily Reflection — 2026-07-14",
+            json.dumps({
+                "Date": "20260714",
+                "Mood": "Excellent",
+                "Energy": "High",
+                "Productivity": "High",
+                "Overall Rating": "Excellent",
+                "Main Events": "Completed the integration.",
+                "Private": "yes",
+                "Sleep Quality": "Good",
+                "Stress Level": "Medium",
+                "Sleep Stats": "Sleep Score: 82, Duration: 7h 30m",
+                "Tags": ["Learning", "New Tag"],
+            }),
+        )
+
+        self.assertEqual(properties["date:Date:start"], "2026-07-14")
+        self.assertEqual(properties["Mood"], "Excellent")
+        self.assertEqual(properties["Energy Level"], "High")
+        self.assertEqual(properties["Productivity"], "High")
+        self.assertEqual(properties["Overall Rating"], "Excellent")
+        self.assertEqual(properties["Private"], "__YES__")
+        self.assertEqual(properties["Fitbit Sleep Score"], 82)
+        self.assertEqual(properties["Sleep Duration Hours"], 7.5)
+        self.assertEqual(properties["Sleep Quality"], "Good")
+        self.assertEqual(properties["Stress Level"], "Medium")
+        self.assertEqual(properties["Tags"], "Learning, New Tag")
+        self.assertEqual(properties["Raw Notes"], "Completed the integration.")
+        self.assertEqual(properties["Overall Rating"], "Excellent")
+
+    def test_daily_reflection_rating_is_normalized_to_database_option(self) -> None:
+        properties = _daily_reflection_properties("Daily Reflection — 2026-07-14", json.dumps({"Overall Rating": "Great"}))
+        self.assertEqual(properties["Overall Rating"], "⭐⭐⭐⭐ Great")
+
+    def test_daily_reflection_proposed_tags_stop_save_before_notion_calls(self) -> None:
+        result = save_daily_reflection_to_notion(
+            "Daily Reflection — 2026-07-14",
+            json.dumps({"Tags": ["Work"], "Proposed New Tags": ["New Project", "New Project"]}),
+            "ollama-cloud",
+        )
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["data"]["proposed_tags"], ["New Project"])
+        self.assertIn("New Project", result["summary"])
+
+    def test_daily_reflection_prompt_explains_proposed_tags_workflow(self) -> None:
+        prompt = build_system_message("reflection", "Use this tag allow list: Work, Family.")
+
+        self.assertIn("Proposed New Tags", prompt)
+        self.assertIn("do not save yet", prompt)
+
+    def test_daily_reflection_workflow_failure_is_not_retried(self) -> None:
+        error = is_terminal_workflow_failure(
+            "save_daily_reflection_to_notion",
+            json.dumps({"ok": False, "summary": "Tags require an adapter."}),
+        )
+        self.assertEqual(error, "Tags require an adapter.")
+
+    def test_last_tool_validation_failure_is_used_when_model_response_is_empty(self) -> None:
+        summary = latest_tool_failure_summary([
+            {"role": "tool", "content": json.dumps({
+                "ok": False,
+                "summary": "Date must use date:Date:start.",
+                "error": {"type": "validation_error"},
+            })}
+        ])
+        self.assertEqual(summary, "Date must use date:Date:start.")
 
     def test_summarize_tool_events_prefers_summary(self) -> None:
         summary = summarize_tool_events(

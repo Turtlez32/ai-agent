@@ -78,6 +78,39 @@ class MCPConfigTests(unittest.TestCase):
         self.assertEqual(server.token, "")
         self.assertFalse(server.configured)
 
+    def test_oauth_server_uses_an_encrypted_secret_map_token(self):
+        path = self.write_config({
+            "servers": {
+                "notion": {
+                    "enabled": True,
+                    "url": "https://mcp.notion.com/mcp",
+                    "auth": "oauth",
+                    "profiles": ["ollama-cloud"],
+                }
+            }
+        })
+
+        server = load_mcp_config(path, {
+            "AGENTDESK_MCP_SECRETS": json.dumps({"notion": "oauth-access-token"}),
+        })["notion"]
+
+        self.assertEqual(server.auth, "oauth")
+        self.assertTrue(server.configured)
+
+    def test_rejects_unknown_mcp_auth_type(self):
+        path = self.write_config({
+            "servers": {
+                "custom": {
+                    "enabled": True,
+                    "url": "https://mcp.example.test/mcp",
+                    "auth": "api-key",
+                    "profiles": ["ollama-local"],
+                }
+            }
+        })
+        with self.assertRaisesRegex(ValueError, "bearer or oauth"):
+            load_mcp_config(path, {})
+
     def test_rejects_non_http_server_urls(self):
         path = self.write_config({
             "servers": {

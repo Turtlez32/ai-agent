@@ -1,8 +1,10 @@
-const { app, BrowserWindow, Notification, ipcMain, safeStorage, dialog } = require('electron')
+const { app, BrowserWindow, Notification, ipcMain, safeStorage, dialog, shell } = require('electron')
 const fs = require('node:fs/promises')
 const fsSync = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
+const crypto = require('node:crypto')
+const http = require('node:http')
 
 const API_HOST    = '127.0.0.1'
 const API_PORT    = 8765
@@ -26,6 +28,12 @@ const DEFAULT_MCP_CONFIG = {
     homelab: {
       enabled: false,
       url: 'http://10.3.40.23:8000/mcp',
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
+    },
+    notion: {
+      enabled: false,
+      url: 'https://mcp.notion.com/mcp',
+      auth: 'oauth',
       profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
   },
@@ -113,10 +121,16 @@ function normalizeMcpConfig (rawConfig) {
       throw new Error(`MCP server "${name}" must have at least one profile.`)
     }
 
+    const auth = String(rawServer?.auth || defaults.auth || 'bearer').trim().toLowerCase()
+    if (!['bearer', 'oauth'].includes(auth)) {
+      throw new Error(`MCP server "${name}" must use bearer or oauth authentication.`)
+    }
+
     servers[name] = {
       enabled: Boolean(rawServer?.enabled),
       url: rawUrl.replace(/\/+$/, ''),
       profiles,
+      auth,
     }
   })
 
@@ -129,7 +143,17 @@ function mergeDefaultMcpServers (config) {
 
 async function loadMcpSecrets (config) {
   const secrets = {}
-  for (const name of Object.keys(config.servers)) {
+  for (const [name, server] of Object.entries(config.servers)) {
+    if (server.auth === 'oauth') {
+      let oauth = null
+      try {
+        oauth = await refreshMcpOAuthCredential(name, server)
+      } catch (error) {
+        console.warn(`Could not refresh OAuth credential for MCP server ${name}:`, error.message)
+      }
+      secrets[name] = oauth?.access_token || ''
+      continue
+    }
     let token = await loadAppSecret(`mcp_server_${name}_token`)
     if (!token && name === 'planmanager') {
       token = await loadAppSecret('planmanager_mcp_token')
@@ -137,6 +161,188 @@ async function loadMcpSecrets (config) {
     secrets[name] = token || ''
   }
   return secrets
+}
+
+function base64Url (value) {
+  return Buffer.from(value).toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_')
+}
+
+function makePkceChallenge (verifier) {
+  return base64Url(crypto.createHash('sha256').update(verifier).digest())
+}
+
+async function fetchJson (url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: { Accept: 'application/json', ...(options.headers || {}) },
+  })
+  if (!response.ok) throw new Error(`OAuth request failed (${response.status}).`)
+  const payload = await response.json()
+  if (!payload || typeof payload !== 'object') throw new Error('OAuth server returned an invalid response.')
+  return payload
+}
+
+async function discoverMcpOAuth (resourceUrl) {
+  const resource = new URL(resourceUrl)
+  const candidates = [
+    `${resource.toString().replace(/\/$/, '')}/.well-known/oauth-protected-resource`,
+    `${resource.origin}/.well-known/oauth-protected-resource`,
+  ]
+  let protectedResource
+  let lastError
+  for (const url of candidates) {
+    try {
+      protectedResource = await fetchJson(url)
+      break
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (!protectedResource) throw lastError || new Error('Could not discover MCP OAuth metadata.')
+  const authorizationServer = protectedResource.authorization_servers?.[0]
+  if (!authorizationServer) throw new Error('MCP OAuth metadata did not specify an authorization server.')
+  const issuer = new URL(authorizationServer)
+  const metadata = await fetchJson(`${issuer.origin}/.well-known/oauth-authorization-server`)
+  if (!metadata.authorization_endpoint || !metadata.token_endpoint) {
+    throw new Error('OAuth authorization server metadata is incomplete.')
+  }
+  return { protectedResource, metadata }
+}
+
+async function loadMcpOAuthCredential (serverName) {
+  const raw = await loadAppSecret(`mcp_server_${serverName}_oauth`)
+  if (!raw) return null
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return null
+  }
+}
+
+async function saveMcpOAuthCredential (serverName, credential) {
+  await saveAppSecret(`mcp_server_${serverName}_oauth`, JSON.stringify(credential))
+}
+
+async function refreshMcpOAuthCredential (serverName, server) {
+  const credential = await loadMcpOAuthCredential(serverName)
+  if (!credential?.access_token) return null
+  if (!credential.refresh_token || !credential.expires_at || credential.expires_at > Date.now() + 60_000) return credential
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: credential.refresh_token,
+    client_id: credential.client_id,
+  })
+  const token = await fetchJson(credential.token_endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  })
+  const next = {
+    ...credential,
+    access_token: token.access_token,
+    refresh_token: token.refresh_token || credential.refresh_token,
+    expires_at: token.expires_in ? Date.now() + Number(token.expires_in) * 1000 : null,
+    resource: server.url,
+  }
+  await saveMcpOAuthCredential(serverName, next)
+  return next
+}
+
+function startOAuthCallbackServer (expectedState) {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((request, response) => {
+      const callback = new URL(request.url, 'http://127.0.0.1')
+      if (callback.pathname !== '/oauth/callback') {
+        response.writeHead(404).end('Not found')
+        return
+      }
+      if (callback.searchParams.get('state') !== expectedState || !callback.searchParams.get('code')) {
+        response.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+        response.end('<h2>Notion connection failed</h2><p>You can close this window and try again in AgentDesk.</p>')
+        server.emit('oauth-error', new Error('OAuth callback validation failed.'))
+        return
+      }
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      response.end('<h2>Notion connected</h2><p>You can close this window and return to AgentDesk.</p>')
+      server.emit('oauth-code', callback.searchParams.get('code'))
+    })
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') return reject(new Error('Could not start OAuth callback listener.'))
+      resolve({ server, redirectUri: `http://127.0.0.1:${address.port}/oauth/callback` })
+    })
+  })
+}
+
+async function connectMcpOAuthServer (serverName) {
+  const config = await loadMcpConfig()
+  const server = config.servers[serverName]
+  if (!server || server.auth !== 'oauth') throw new Error(`MCP server "${serverName}" does not use OAuth.`)
+
+  const state = base64Url(crypto.randomBytes(32))
+  const verifier = base64Url(crypto.randomBytes(48))
+  const { server: callbackServer, redirectUri } = await startOAuthCallbackServer(state)
+  try {
+    const { metadata } = await discoverMcpOAuth(server.url)
+    const registration = await fetchJson(metadata.registration_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'AgentDesk',
+        redirect_uris: [redirectUri],
+        grant_types: ['authorization_code', 'refresh_token'],
+        response_types: ['code'],
+        token_endpoint_auth_method: 'none',
+      }),
+    })
+    if (!registration.client_id) throw new Error('OAuth client registration did not return a client ID.')
+    const authorizeUrl = new URL(metadata.authorization_endpoint)
+    authorizeUrl.searchParams.set('response_type', 'code')
+    authorizeUrl.searchParams.set('client_id', registration.client_id)
+    authorizeUrl.searchParams.set('redirect_uri', redirectUri)
+    authorizeUrl.searchParams.set('state', state)
+    authorizeUrl.searchParams.set('code_challenge', makePkceChallenge(verifier))
+    authorizeUrl.searchParams.set('code_challenge_method', 'S256')
+    authorizeUrl.searchParams.set('prompt', 'consent')
+
+    const code = await new Promise(async (resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Notion authorization timed out.')), 5 * 60_000)
+      callbackServer.once('oauth-code', code => { clearTimeout(timeout); resolve(code) })
+      callbackServer.once('oauth-error', error => { clearTimeout(timeout); reject(error) })
+      try {
+        await shell.openExternal(authorizeUrl.toString())
+      } catch (error) {
+        clearTimeout(timeout)
+        reject(error)
+      }
+    })
+    const token = await fetchJson(metadata.token_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code', code, redirect_uri: redirectUri,
+        client_id: registration.client_id, code_verifier: verifier,
+      }),
+    })
+    if (!token.access_token) throw new Error('OAuth token exchange did not return an access token.')
+    await saveMcpOAuthCredential(serverName, {
+      access_token: token.access_token,
+      refresh_token: token.refresh_token || null,
+      expires_at: token.expires_in ? Date.now() + Number(token.expires_in) * 1000 : null,
+      client_id: registration.client_id,
+      token_endpoint: metadata.token_endpoint,
+      resource: server.url,
+    })
+    return { ok: true }
+  } finally {
+    callbackServer.close()
+  }
+}
+
+async function disconnectMcpOAuthServer (serverName) {
+  await saveAppSecret(`mcp_server_${serverName}_oauth`, '')
+  return { ok: true }
 }
 
 async function loadMcpConfig () {
@@ -452,6 +658,12 @@ app.whenReady().then(() => {
   ))
   ipcMain.handle('mcp:load-config', async () => loadMcpConfig())
   ipcMain.handle('mcp:save-config', async (_, config) => saveMcpConfig(config))
+  ipcMain.handle('mcp:oauth-status', async (_, serverName) => {
+    const credential = await loadMcpOAuthCredential(String(serverName || ''))
+    return { connected: Boolean(credential?.access_token), expiresAt: credential?.expires_at || null }
+  })
+  ipcMain.handle('mcp:connect-oauth', async (_, serverName) => connectMcpOAuthServer(String(serverName || '')))
+  ipcMain.handle('mcp:disconnect-oauth', async (_, serverName) => disconnectMcpOAuthServer(String(serverName || '')))
   ipcMain.handle('dialog:pick-prompt-files', async () => pickPromptFiles())
   ipcMain.handle('backend:restart', async () => {
     await restartApi()

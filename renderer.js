@@ -115,6 +115,10 @@ const STREAM_MAX_RETRIES = 1
 const PROMPT_HISTORY_STORAGE_KEY = 'agentdesk-prompt-history'
 const PROMPT_HISTORY_LIMIT = 100
 const MAX_ATTACHMENT_COUNT = 6
+const MCP_CONTEXT_PER_RESULT_LIMIT = 4_000
+const MCP_CONTEXT_PER_MESSAGE_LIMIT = 4_000
+const MAX_API_HISTORY_MESSAGES = 16
+const MAX_API_HISTORY_CHARACTERS = 20_000
 
 function toApiMessageRole (role) {
   if (role === 'agent') return 'assistant'
@@ -124,13 +128,51 @@ function toApiMessageRole (role) {
 function buildApiConversationMessages (session) {
   if (!Array.isArray(session?.messages)) return []
 
-  return session.messages
+  const recentMessages = session.messages
     .filter(message => ['user', 'agent', 'assistant'].includes(message?.role))
     .map(message => ({
       role: toApiMessageRole(message.role),
-      content: String(message.apiContent || message.content || '').trim(),
+      // Older sessions may contain large raw tool payloads. Tool output is data, not durable chat history.
+      content: String(message.apiContent || message.content || '')
+        .replace(/\n*<MCP_TOOL_CONTEXT[\s\S]*?<\/MCP_TOOL_CONTEXT>/g, '')
+        .trim(),
     }))
     .filter(message => message.content)
+
+  const selected = []
+  let remaining = MAX_API_HISTORY_CHARACTERS
+  for (const message of recentMessages.slice(-MAX_API_HISTORY_MESSAGES).reverse()) {
+    if (message.content.length > remaining && selected.length > 0) continue
+    selected.push({
+      ...message,
+      content: message.content.slice(Math.max(0, message.content.length - remaining)),
+    })
+    remaining -= message.content.length
+    if (remaining <= 0) break
+  }
+  return selected.reverse()
+}
+
+function buildMcpContext (toolEvents = []) {
+  const entries = []
+  let remaining = MCP_CONTEXT_PER_MESSAGE_LIMIT
+  for (const event of toolEvents) {
+    // Only a successful Notion fetch carries durable schema information useful on a later turn.
+    if (event?.tool_name !== 'mcp__notion__notion-fetch' || event?.result?.ok !== true || remaining <= 0) continue
+    const result = event?.result
+    let serialized = ''
+    try {
+      serialized = JSON.stringify(result)
+    } catch {
+      serialized = String(result || '')
+    }
+    const clipped = serialized.slice(0, Math.min(MCP_CONTEXT_PER_RESULT_LIMIT, remaining))
+    entries.push(`${event.tool_name}: ${clipped}${clipped.length < serialized.length ? '…' : ''}`)
+    remaining -= clipped.length
+  }
+  return entries.length
+    ? `\n\n<MCP_TOOL_CONTEXT data_only="true">\n${entries.join('\n')}\n</MCP_TOOL_CONTEXT>`
+    : ''
 }
 
 /* ── State ────────────────────────────────────────────────────────────────── */
@@ -175,6 +217,12 @@ let mcpConfig = {
     homelab: {
       enabled: false,
       url: 'http://10.3.40.23:8000/mcp',
+      profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
+    },
+    notion: {
+      enabled: false,
+      url: 'https://mcp.notion.com/mcp',
+      auth: 'oauth',
       profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
     },
   },
@@ -255,6 +303,11 @@ const planManagerTokenInput = document.getElementById('cfg-planmanager-token')
 const homelabMcpEnabledInput = document.getElementById('cfg-homelab-mcp-enabled')
 const homelabMcpUrlInput = document.getElementById('cfg-homelab-mcp-url')
 const homelabMcpTokenInput = document.getElementById('cfg-homelab-mcp-token')
+const notionMcpEnabledInput = document.getElementById('cfg-notion-mcp-enabled')
+const notionMcpUrlInput = document.getElementById('cfg-notion-mcp-url')
+const notionMcpStatusEl = document.getElementById('cfg-notion-mcp-status')
+const notionMcpConnectBtn = document.getElementById('cfg-notion-mcp-connect')
+const notionMcpDisconnectBtn = document.getElementById('cfg-notion-mcp-disconnect')
 const testConnectionBtn = document.getElementById('test-connection-btn')
 const testConnectionStatusEl = document.getElementById('test-connection-status')
 const profileSaveStatusEl = document.getElementById('profile-save-status')
@@ -901,6 +954,8 @@ function renderSettingsView () {
   homelabMcpEnabledInput.checked = Boolean(mcpConfig?.servers?.homelab?.enabled)
   homelabMcpUrlInput.value = mcpConfig?.servers?.homelab?.url || 'http://10.3.40.23:8000/mcp'
   homelabMcpTokenInput.value = appSecrets.mcpTokens.homelab || ''
+  notionMcpEnabledInput.checked = Boolean(mcpConfig?.servers?.notion?.enabled)
+  notionMcpUrlInput.value = mcpConfig?.servers?.notion?.url || 'https://mcp.notion.com/mcp'
   apiKeyInput.placeholder = provider.requiresApiKey
     ? 'Required for this provider'
     : 'Optional unless required by provider'
@@ -1145,6 +1200,16 @@ function renderToolEventsHtml (toolEvents = []) {
     const summary = String(te.summary || te.result?.summary || '').trim()
     const errorMessage = String(te.result?.error?.message || '').trim()
     const detail = errorMessage || summary
+    const saveOutcome = te.tool_name === 'save_daily_reflection_to_notion'
+      ? String(te.result?.data?.outcome || '').trim()
+      : ''
+    const pageUrl = String(te.result?.data?.page?.url || '').trim()
+    const saveStatus = saveOutcome === 'created'
+      ? 'Saved and confirmed in Notion'
+      : (saveOutcome === 'already_exists' ? 'Existing Notion reflection confirmed' : '')
+    const pageLink = pageUrl
+      ? `<a class="tool-result-link" href="${esc(pageUrl)}" target="_blank" rel="noreferrer">Open in Notion ↗</a>`
+      : ''
 
     return `
       <div class="tool-block">
@@ -1153,6 +1218,8 @@ function renderToolEventsHtml (toolEvents = []) {
           Tool · ${esc(te.display_name || te.tool_name)}
         </div>
         ${detail ? `<pre>${esc(detail)}</pre>` : ''}
+        ${saveStatus ? `<div class="tool-result-status">${esc(saveStatus)}</div>` : ''}
+        ${pageLink}
       </div>`
   }).join('')
 }
@@ -1628,12 +1695,20 @@ function parseSSEBlock (block) {
 }
 
 function finalizeAgentMsg (session, content, toolEvents, modelEvents) {
-  session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
+  session.messages.push({
+    role: 'agent', content, toolEvents, modelEvents,
+    apiContent: `${content}${buildMcpContext(toolEvents)}`,
+    ts: new Date().toISOString(),
+  })
   void persistSessionsSafely()
 }
 
 function pushAgentMsg (session, content, toolEvents, modelEvents = []) {
-  session.messages.push({ role: 'agent', content, toolEvents, modelEvents, ts: new Date().toISOString() })
+  session.messages.push({
+    role: 'agent', content, toolEvents, modelEvents,
+    apiContent: `${content}${buildMcpContext(toolEvents)}`,
+    ts: new Date().toISOString(),
+  })
   void persistSessionsSafely()
   addBubble('agent', content, toolEvents, modelEvents)
 }
@@ -1878,6 +1953,12 @@ async function saveMcpSettings () {
         url: homelabMcpUrlInput.value.trim() || 'http://10.3.40.23:8000/mcp',
         profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
       },
+      notion: {
+        enabled: notionMcpEnabledInput.checked,
+        url: 'https://mcp.notion.com/mcp',
+        auth: 'oauth',
+        profiles: ['ollama-local', 'ollama-cloud', 'reflection'],
+      },
     },
   }
 
@@ -1897,6 +1978,40 @@ async function saveMcpSettings () {
     setMcpSaveStatus(err.message, 'err')
     setConnectivityStatus(err.message, 'err')
   }
+}
+
+async function refreshNotionMcpStatus () {
+  try {
+    const status = await window.electronAPI.getMcpOAuthStatus('notion')
+    notionMcpStatusEl.textContent = status.connected ? 'Connected securely through Notion OAuth' : 'Not connected'
+    notionMcpConnectBtn.textContent = status.connected ? 'Reconnect Notion' : 'Connect Notion'
+    notionMcpDisconnectBtn.disabled = !status.connected
+  } catch (err) {
+    notionMcpStatusEl.textContent = err.message || 'Unable to check Notion connection'
+  }
+}
+
+async function connectNotionMcp () {
+  notionMcpConnectBtn.disabled = true
+  notionMcpStatusEl.textContent = 'Opening Notion in your browser…'
+  try {
+    await window.electronAPI.connectMcpOAuth('notion')
+    await refreshNotionMcpStatus()
+    await window.electronAPI.restartBackend()
+    setMcpSaveStatus('Notion connected and backend restarted', 'ok')
+  } catch (err) {
+    notionMcpStatusEl.textContent = err.message || 'Notion connection failed'
+    setMcpSaveStatus(err.message || 'Notion connection failed', 'err')
+  } finally {
+    notionMcpConnectBtn.disabled = false
+  }
+}
+
+async function disconnectNotionMcp () {
+  await window.electronAPI.disconnectMcpOAuth('notion')
+  await refreshNotionMcpStatus()
+  await window.electronAPI.restartBackend()
+  setMcpSaveStatus('Notion disconnected and backend restarted', 'ok')
 }
 
 async function handleProviderChange () {
@@ -2028,6 +2143,9 @@ planManagerTokenInput.addEventListener('change', () => { void saveMcpSettings() 
 homelabMcpEnabledInput.addEventListener('change', () => { void saveMcpSettings() })
 homelabMcpUrlInput.addEventListener('change', () => { void saveMcpSettings() })
 homelabMcpTokenInput.addEventListener('change', () => { void saveMcpSettings() })
+notionMcpEnabledInput.addEventListener('change', () => { void saveMcpSettings() })
+notionMcpConnectBtn.addEventListener('click', () => { void connectNotionMcp() })
+notionMcpDisconnectBtn.addEventListener('click', () => { void disconnectNotionMcp() })
 maxIterInput.addEventListener('change', applyConfig)
 thinkInput.addEventListener('change', applyConfig)
 testConnectionBtn.addEventListener('click', () => { void testConnection() })
@@ -2211,6 +2329,7 @@ async function init () {
     )
     appSecrets.mcpTokens.homelab = await window.electronAPI.loadAppSecret('mcp_server_homelab_token') || ''
     mcpConfig = await window.electronAPI.loadMcpConfig()
+    await refreshNotionMcpStatus()
   } catch (err) {
     console.error('Failed to load app settings', err)
     setConnectivityStatus(err.message, 'err')

@@ -808,6 +808,9 @@
       max-width: 100%;
       color: var(--text-sec);
     }
+    .tool-result-status { color: var(--green); font-weight: 600; }
+    .tool-result-link { color: var(--blue); text-decoration: none; width: fit-content; }
+    .tool-result-link:hover { text-decoration: underline; }
 
     /* typing indicator */
     .typing-indicator {
@@ -1477,6 +1480,33 @@
               <div class="settings-server-card">
                 <div class="settings-server-header">
                   <div>
+                    <div class="settings-server-title">Notion MCP</div>
+                    <div class="settings-server-copy">Official Notion workspace MCP. Connect through your browser using OAuth; no token is pasted into AgentDesk.</div>
+                  </div>
+                  <div class="settings-server-badge">OAuth</div>
+                </div>
+                <div class="settings-form-grid">
+                  <div class="setting-row-inline full-width">
+                    <label>Enable Notion MCP</label>
+                    <input type="checkbox" id="cfg-notion-mcp-enabled" />
+                  </div>
+                  <div class="setting-row full-width">
+                    <label>Notion MCP URL</label>
+                    <input type="text" id="cfg-notion-mcp-url" value="https://mcp.notion.com/mcp" readonly />
+                  </div>
+                  <div class="settings-status-row full-width">
+                    <div class="settings-status-copy" id="cfg-notion-mcp-status">Not connected</div>
+                    <div class="settings-actions">
+                      <button class="settings-btn" id="cfg-notion-mcp-connect" type="button">Connect Notion</button>
+                      <button class="settings-btn" id="cfg-notion-mcp-disconnect" type="button">Disconnect</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="settings-server-card">
+                <div class="settings-server-header">
+                  <div>
                     <div class="settings-server-title">Homelab MCP</div>
                     <div class="settings-server-copy">Private homelab-facing MCP server for local infrastructure and checks.</div>
                   </div>
@@ -1500,7 +1530,7 @@
 
               <div class="settings-note-panel">
                 <div class="settings-note-panel-title">Security Boundary</div>
-                <div class="settings-note-panel-copy">Server URLs and enabled state are ordinary app config. MCP bearer tokens are still stored via Electron secure storage and only passed into the backend through the existing secret flow.</div>
+                <div class="settings-note-panel-copy">Server URLs and enabled state are ordinary app config. Bearer tokens and OAuth credentials are encrypted with Electron secure storage and are only passed into the backend through the existing secret flow.</div>
               </div>
               <div class="settings-status-block">
                 <div class="settings-note-panel-copy">MCP settings save automatically, then restart the backend so the new configuration becomes active.</div>
