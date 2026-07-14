@@ -77,8 +77,12 @@ DAILY_REFLECTION_TOOL_SCHEMA = {
                     "type": "string",
                     "description": "The complete reflection body. When a reflection JSON payload is available, pass that JSON unchanged so its database fields can be populated.",
                 },
+                "confirmed": {
+                    "type": "boolean",
+                    "description": "Set false to prepare an editable review. Set true only after the user has reviewed and approved the exact payload.",
+                },
             },
-            "required": ["title", "content"],
+            "required": ["title", "content", "confirmed"],
             "additionalProperties": False,
         },
     },
@@ -130,9 +134,10 @@ def get_tool_schemas(profile: str | None) -> list[dict[str, Any]]:
 def get_tool_functions(profile: str | None) -> dict[str, Any]:
     normalized = normalize_profile(profile)
     return {
-        DAILY_REFLECTION_TOOL_NAME: lambda title, content: save_daily_reflection_to_notion(
+        DAILY_REFLECTION_TOOL_NAME: lambda title, content, confirmed=False: save_daily_reflection_to_notion(
             title=title,
             content=content,
+            confirmed=confirmed,
             profile=normalized,
         ),
         **get_profile_config(normalized)["tool_functions"],
@@ -165,7 +170,23 @@ def _reflection_payload_from_content(content: str) -> dict[str, Any]:
         text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
     try:
         parsed = json.loads(text)
-        return parsed if isinstance(parsed, dict) else {}
+        if not isinstance(parsed, dict):
+            return {}
+        aliases = {
+            "date": "Date", "main_events": "Main Events", "wins": "Wins", "difficulties": "Difficulties",
+            "mood": "Mood", "energy": "Energy", "productivity": "Productivity", "overall_rating": "Overall Rating",
+            "sleep_quality": "Sleep Quality", "sleep_details": "Sleep Stats", "sleep_stats": "Sleep Stats",
+            "stress_level": "Stress Level", "health_notes": "Health Notes", "work_notes": "Work Notes",
+            "gratitude": "Gratitude", "tomorrow_focus": "Tomorrow Focus", "follow_up": "Follow-up Items",
+            "follow_up_items": "Follow-up Items", "people": "People", "private": "Private", "tags": "Tags",
+        }
+        normalized: dict[str, Any] = {}
+        for key, value in parsed.items():
+            canonical_key = aliases.get(str(key).strip().casefold(), str(key).strip())
+            if isinstance(value, str) and value.strip().casefold() in {"not provided", "n/a", "unknown", "none"}:
+                continue
+            normalized[canonical_key] = value
+        return normalized
     except json.JSONDecodeError:
         return {}
 
@@ -226,6 +247,17 @@ def _daily_reflection_properties(title: str, content: str) -> dict[str, Any]:
     }
     if overall_rating:
         properties["Overall Rating"] = rating_options.get(overall_rating.casefold(), overall_rating)
+    select_options = {
+        "Mood": {"excellent": "Excellent", "great": "Great", "good": "Good", "okay": "Okay", "challenging": "Challenging"},
+        "Energy Level": {"high": "High", "medium": "Medium", "low": "Low"},
+        "Productivity": {"very high": "Very High", "high": "High", "medium": "Medium", "low": "Low", "very low": "Very Low"},
+        "Sleep Quality": {"excellent": "Excellent", "good": "Good", "okay": "Okay", "poor": "Poor", "very poor": "Very Poor"},
+        "Stress Level": {"low": "Low", "medium": "Medium", "high": "High", "very high": "Very High"},
+    }
+    for property_name, options in select_options.items():
+        value = properties.get(property_name)
+        if isinstance(value, str):
+            properties[property_name] = options.get(value.strip().casefold(), value.strip())
     private_value = str(payload.get("Private") or "").strip().casefold()
     if private_value in {"yes", "true", "private"}:
         properties["Private"] = "__YES__"
@@ -248,9 +280,9 @@ def _daily_reflection_properties(title: str, content: str) -> dict[str, Any]:
         tags = [tag.strip() for tag in str(raw_tags or "").split(",")]
     tags = [tag for tag in tags if tag and "," not in tag]
     if tags:
-        # Notion MCP receives SQLite scalars; it expands this CSV string into the multi-select values.
-        # New option names are created by Notion when the connection has data-source write access.
-        properties["Tags"] = ", ".join(dict.fromkeys(tags))
+        # The hosted MCP exposes multi-select as one scalar and treats CSV as one option name.
+        # Save the first approved tag reliably rather than failing the entire reflection.
+        properties["Tags"] = list(dict.fromkeys(tags))[0]
     return properties
 
 
@@ -299,8 +331,28 @@ def _notion_search_result_with_title(result: Any, title: str) -> dict[str, str] 
     return None
 
 
-def save_daily_reflection_to_notion(title: str, content: str, profile: str | None = None) -> dict[str, Any]:
+def save_daily_reflection_to_notion(
+    title: str,
+    content: str,
+    profile: str | None = None,
+    confirmed: bool = False,
+) -> dict[str, Any]:
     """Write a reflection into the Daily Reflections data source without exposing Notion's parent dialect."""
+    payload = _reflection_payload_from_content(content)
+    payload_date = _reflection_date(payload.get("Date"))
+    if (not str(title).strip() or "not provided" in str(title).casefold()) and payload_date:
+        title = f"Daily Reflection — {payload_date}"
+    if not confirmed:
+        return {
+            "ok": True,
+            "summary": "Reflection ready for your review before saving.",
+            "data": {
+                "outcome": "review_required",
+                "title": str(title).strip(),
+                "content": json.dumps(payload, ensure_ascii=False) if payload else str(content).strip(),
+                "properties": _daily_reflection_properties(title, content),
+            },
+        }
     proposed_tags = _proposed_reflection_tags(content)
     if proposed_tags:
         tags = ", ".join(proposed_tags)
@@ -502,6 +554,14 @@ def build_system_message(profile: str | None, custom_prompt: str | None = None) 
         f"{base_prompt} When saving a daily reflection under the Daily Reflection page, always use "
         f"{DAILY_REFLECTION_TOOL_NAME}; do not use the raw Notion create-pages tool. Pass the complete "
         "reflection JSON payload unchanged as that tool's content argument so it can populate database fields. "
+        "Always call that tool with `confirmed: false` first. This opens an editable review in the app. Never "
+        "set `confirmed: true` yourself; the app will do so only after the user approves the reviewed payload. "
+        "For a guided reflection, build the review payload with these exact JSON keys (use title case and spaces): "
+        "`Date`, `Main Events`, `Wins`, `Difficulties`, `Mood`, `Energy`, `Productivity`, `Overall Rating`, "
+        "`Sleep Quality`, `Sleep Stats`, `Stress Level`, `Health Notes`, `Work Notes`, `Gratitude`, "
+        "`Tomorrow Focus`, `Follow-up Items`, `People`, `Private`, and `Tags`. Include the answers already "
+        "given by the user; do not replace missing details with `Not provided`, `N/A`, or invented text—omit "
+        "those fields instead. Use the payload `Date` to set the title as `Daily Reflection — YYYY-MM-DD`. "
         "For reflection payloads, use the user's tag allow list when one is supplied in the system prompt or "
         "conversation. Put only approved existing tags in `Tags`. Put every tag that is not in that allow list "
         "in a separate JSON field named `Proposed New Tags` as an array. If `Proposed New Tags` is non-empty, "
