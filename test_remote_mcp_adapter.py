@@ -139,6 +139,20 @@ class StreamableHTTPMCPClientTests(unittest.TestCase):
         self.assertEqual(normalized["data"], {"plans": [{"slug": "xyz789", "title": "Another Plan"}]})
         self.assertIsNone(normalized["error"])
 
+    def test_normalizes_embedded_notion_api_error_as_failure(self):
+        normalized = normalize_tool_result(
+            {
+                "name": "APIResponseError",
+                "status": 400,
+                "body": json.dumps({"message": "Date type must be expanded: Date."}),
+            },
+            "notion-create-pages completed successfully.",
+        )
+
+        self.assertFalse(normalized["ok"])
+        self.assertEqual(normalized["summary"], "Date type must be expanded: Date.")
+        self.assertEqual(normalized["error"]["type"], "mcp_tool_error")
+
 
 if __name__ == "__main__":
     unittest.main()

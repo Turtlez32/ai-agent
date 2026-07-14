@@ -20,6 +20,12 @@ DEFAULT_SERVERS: dict[str, dict[str, Any]] = {
         "url": "http://10.3.40.23:8000/mcp",
         "profiles": ["ollama-local", "ollama-cloud", "reflection"],
     },
+    "notion": {
+        "enabled": False,
+        "url": "https://mcp.notion.com/mcp",
+        "auth": "oauth",
+        "profiles": ["ollama-local", "ollama-cloud", "reflection"],
+    },
 }
 SERVER_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
@@ -31,6 +37,7 @@ class MCPServerConfig:
     enabled: bool
     profiles: tuple[str, ...]
     token: str
+    auth: str = "bearer"
 
     @property
     def configured(self) -> bool:
@@ -47,6 +54,7 @@ def default_mcp_config() -> dict[str, Any]:
                 "enabled": server["enabled"],
                 "url": server["url"],
                 "profiles": list(server["profiles"]),
+                "auth": server.get("auth", "bearer"),
             }
             for name, server in DEFAULT_SERVERS.items()
         }
@@ -126,6 +134,10 @@ def load_mcp_config(
         if not profiles:
             raise ValueError(f"MCP server '{name}' must define at least one profile.")
 
+        auth = str(raw_server.get("auth") or DEFAULT_SERVERS.get(name, {}).get("auth") or "bearer").strip().lower()
+        if auth not in {"bearer", "oauth"}:
+            raise ValueError(f"MCP server '{name}' must use bearer or oauth authentication.")
+
         legacy_token_env = str(raw_server.get("token_env") or "").strip()
         token = secrets.get(name, "")
         if not token and legacy_token_env:
@@ -138,6 +150,7 @@ def load_mcp_config(
             enabled=bool(raw_server.get("enabled", False)),
             profiles=profiles,
             token=token,
+            auth=auth,
         )
 
     return servers
@@ -163,6 +176,7 @@ def get_mcp_status() -> dict[str, Any]:
                 "enabled": server.enabled,
                 "url": server.url,
                 "profiles": list(server.profiles),
+                "auth": server.auth,
                 "token_configured": bool(server.token),
                 "ready": server.configured,
             }
