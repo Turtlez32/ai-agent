@@ -16,6 +16,12 @@ MCP_PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_TIMEOUT_SECONDS = 15
 DEFAULT_CACHE_SECONDS = 60
 TOOL_NAME_PATTERN = re.compile(r"[^a-zA-Z0-9_-]+")
+NOTION_DEFAULT_TOOLS = {
+    "notion-search",
+    "notion-fetch",
+    "notion-query-data-sources",
+    "notion-get-async-task",
+}
 
 
 class MCPClientError(RuntimeError):
@@ -43,6 +49,26 @@ def _extract_text_summary(result: dict[str, Any], fallback: str) -> str:
     return fallback
 
 
+def _mcp_error_summary(result: dict[str, Any]) -> str | None:
+    """Recognize error objects embedded as JSON text by remote MCP servers."""
+    if not isinstance(result, dict):
+        return None
+    is_api_error = result.get("name") == "APIResponseError" or (
+        isinstance(result.get("status"), int) and result["status"] >= 400
+    )
+    if not is_api_error:
+        return None
+    body = result.get("body")
+    if isinstance(body, str):
+        try:
+            parsed_body = json.loads(body)
+            if isinstance(parsed_body, dict) and parsed_body.get("message"):
+                return str(parsed_body["message"])
+        except json.JSONDecodeError:
+            pass
+    return str(result.get("message") or result.get("code") or "Remote MCP tool validation failed.")
+
+
 def normalize_tool_result(result: dict[str, Any], fallback_summary: str) -> dict[str, Any]:
     if not isinstance(result, dict):
         return {
@@ -50,6 +76,15 @@ def normalize_tool_result(result: dict[str, Any], fallback_summary: str) -> dict
             "summary": fallback_summary,
             "data": result,
             "error": None,
+        }
+
+    embedded_error = _mcp_error_summary(result)
+    if embedded_error:
+        return {
+            "ok": False,
+            "summary": embedded_error,
+            "data": result,
+            "error": {"type": "mcp_tool_error", "message": embedded_error},
         }
 
     if "ok" in result:
@@ -230,6 +265,26 @@ def local_tool_name(server_name: str, remote_name: str) -> str:
     return f"mcp__{safe_server}__{safe_tool}"[:64]
 
 
+def _compact_tool_text(value: Any, limit: int) -> str:
+    text = str(value or "").strip()
+    return text if len(text) <= limit else f"{text[:limit - 1].rstrip()}…"
+
+
+def _compact_tool_schema(value: Any) -> Any:
+    """Keep type/shape information while preventing verbose remote docs from exhausting model context."""
+    if isinstance(value, list):
+        return [_compact_tool_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    compact: dict[str, Any] = {}
+    for key, item in value.items():
+        if key == "description":
+            compact[key] = _compact_tool_text(item, 180)
+        else:
+            compact[key] = _compact_tool_schema(item)
+    return compact
+
+
 class RemoteMCPAdapter:
     def __init__(self, cache_seconds: int = DEFAULT_CACHE_SECONDS):
         self.cache_seconds = cache_seconds
@@ -251,7 +306,11 @@ class RemoteMCPAdapter:
                 if not server.enabled:
                     continue
                 if not server.token:
-                    errors[server.name] = "Bearer token is not configured."
+                    errors[server.name] = (
+                        "OAuth connection is not configured."
+                        if server.auth == "oauth"
+                        else "Bearer token is not configured."
+                    )
                     continue
                 try:
                     initialize_result, remote_tools = StreamableHTTPMCPClient(server).list_tools()
@@ -300,16 +359,23 @@ class RemoteMCPAdapter:
                 "type": "function",
                 "function": {
                     "name": tool.local_name,
-                    "description": f"[{tool.server_name}] {tool.description}",
-                    "parameters": tool.input_schema,
+                    "description": f"[{tool.server_name}] {_compact_tool_text(tool.description, 400)}",
+                    "parameters": _compact_tool_schema(tool.input_schema),
                 },
             }
             for tool in self._profile_tools(profile).values()
+            if tool.server_name != "notion" or tool.remote_name in NOTION_DEFAULT_TOOLS
         ]
 
-    def tool_functions(self, profile: str) -> dict[str, Callable[..., Any]]:
+    def tool_functions(self, profile: str, include_hidden_notion_tools: bool = False) -> dict[str, Callable[..., Any]]:
         functions: dict[str, Callable[..., Any]] = {}
         for tool in self._profile_tools(profile).values():
+            if (
+                tool.server_name == "notion"
+                and tool.remote_name not in NOTION_DEFAULT_TOOLS
+                and not include_hidden_notion_tools
+            ):
+                continue
             functions[tool.local_name] = self._make_tool_function(tool)
         return functions
 

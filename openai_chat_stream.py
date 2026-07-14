@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 from typing import Any, Callable, Iterable
 
@@ -206,5 +207,10 @@ def stream_chat_completion(
         data=json.dumps(payload).encode("utf-8"),
         headers=headers,
     )
-    with urllib.request.urlopen(request, timeout=STREAM_REQUEST_TIMEOUT_SECONDS) as response:
-        return parse_chat_completions_sse(response, on_event=on_event)
+    try:
+        with urllib.request.urlopen(request, timeout=STREAM_REQUEST_TIMEOUT_SECONDS) as response:
+            return parse_chat_completions_sse(response, on_event=on_event)
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace").strip()
+        detail = body[:1_500] if body else str(exc.reason)
+        raise RuntimeError(f"Model provider returned HTTP {exc.code}: {detail}") from exc

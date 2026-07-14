@@ -56,8 +56,9 @@ Built-in server defaults:
 
 - PlanManager: `https://plans.turtlez.au/api/mcp`, available to the `ollama-local`, `ollama-cloud`, and `reflection` profiles.
 - Homelab: `http://10.3.40.23:8000/mcp`, available to the `ollama-local`, `ollama-cloud`, and `reflection` profiles.
+- Notion: `https://mcp.notion.com/mcp`, available to the `ollama-local`, `ollama-cloud`, and `reflection` profiles.
 
-Both are disabled until enabled in Settings and require independently stored bearer tokens.
+PlanManager and Homelab are disabled until enabled in Settings and require independently stored bearer tokens. Notion is disabled until enabled and connected through its browser-based OAuth flow. Its access and refresh credentials are encrypted with Electron secure storage; they are never written to the MCP configuration file.
 
 The Python adapter implements MCP Streamable HTTP initialization, `notifications/initialized`, `tools/list`, and `tools/call`. Discovered functions are namespaced to prevent collisions:
 
@@ -82,7 +83,9 @@ Additional MCP servers can be added to the non-secret `agentdesk-mcp.json` file 
 
 Server names must contain lowercase letters, numbers, underscores, or hyphens. A profile may be `ollama-local`, `ollama-cloud`, `reflection`, or `*`.
 
-Secrets are never read from this file. Built-in server tokens are managed in Settings. Future UI work can add arbitrary-server token management without changing the Python adapter.
+Secrets are never read from this file. Built-in bearer tokens and OAuth credentials are managed in Settings. Notion uses OAuth with PKCE and dynamic client registration, then refreshes credentials before the local bridge starts.
+
+For reliable local-model context usage, AgentDesk initially exposes the core Notion workflow tools: search, fetch, create/update pages, query data sources, and retrieve async task status.
 
 ## Session profiles
 
@@ -91,6 +94,10 @@ Secrets are never read from this file. Built-in server tokens are managed in Set
 - Reflection: a guided interview-style profile that defaults to Ollama Cloud and keeps its own saved prompt, base URL, model, and API key.
 
 Each profile stores settings separately, so local and cloud connections can point at different endpoints and use different models at the same time.
+
+### Daily reflection tags
+
+For reliable Daily Reflections saves, add an allow list to the Reflection profile's system prompt, for example: `Use this tag allow list: Work, Family, Health, Rest.` The generated reflection JSON will keep approved tags in `Tags` and put anything else in `Proposed New Tags`. When proposed tags exist, AgentDesk presents the finished payload and asks you to add those tags in Notion before it saves; it will not attempt a save that would fail or silently drop the tags.
 
 MCP discovery failures do not stop normal chat; the affected remote tools are omitted until the server becomes available.
 
