@@ -284,11 +284,14 @@ const newSessionBtns  = Array.from(document.querySelectorAll('.new-session-btn')
 const agentStatusEl   = document.getElementById('agent-status-value')
 const toolsCountEl    = document.getElementById('tools-count')
 const mcpServersStatusEl = document.getElementById('mcp-servers-status')
+const notionStatusValueEl = document.getElementById('notion-status-value')
+const notionLastSaveValueEl = document.getElementById('notion-last-save-value')
 const modelBadgeEl    = document.getElementById('model-badge')
 const modelDisplayEl  = document.getElementById('model-display')
 const providerDisplayEl = document.getElementById('provider-display')
 const sessionTitleEl  = document.getElementById('session-title')
 const reflectionProgressEl = document.getElementById('reflection-progress')
+const chatWorkingEl = document.getElementById('chat-working')
 const sessionTitleInputEl = document.getElementById('session-title-input')
 const sessionTitleEditBtnEl = document.getElementById('session-title-edit-btn')
 const sessionProfileEl = document.getElementById('session-profile')
@@ -946,6 +949,26 @@ function syncChatHeader (session) {
   reflectionProgressEl.textContent = isReflection
     ? (reflectionTurns ? `Guided reflection · Check-in ${reflectionTurns}` : 'Guided reflection · Ready to begin')
     : ''
+  refreshNotionTrustCue()
+}
+
+function refreshNotionTrustCue () {
+  const savedMessage = sessions.flatMap(session => session.messages || [])
+    .filter(message => Array.isArray(message.toolEvents) && message.toolEvents.some(event =>
+      event?.tool_name === 'save_daily_reflection_to_notion' && event?.result?.data?.outcome === 'created'
+    ))
+    .sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')))[0]
+  if (!savedMessage?.ts) {
+    notionLastSaveValueEl.textContent = 'No saves yet'
+    notionLastSaveValueEl.className = 'agent-status-value'
+    return
+  }
+  const savedAt = new Date(savedMessage.ts)
+  const today = new Date()
+  notionLastSaveValueEl.textContent = savedAt.toDateString() === today.toDateString()
+    ? 'Saved today'
+    : `Saved ${savedAt.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`
+  notionLastSaveValueEl.className = 'agent-status-value live'
 }
 
 function renderSettingsView () {
@@ -1115,13 +1138,17 @@ function renderSessions () {
   sessions.forEach(s => {
     const el  = document.createElement('div')
     el.className = 'history-item' + (s.id === currentId ? ' active' : '')
-    const dot = s.id === currentId ? 'green' : 'muted'
+    const isWorking = Boolean(s.activity)
+    const dot = isWorking ? 'working' : (s.id === currentId ? 'green' : 'muted')
+    const metadata = isWorking
+      ? `<span class="session-activity">${esc(s.activity)}</span>`
+      : `${esc(SESSION_PROFILES[getSessionProfileId(s)]?.name || SESSION_PROFILES[DEFAULT_SESSION_PROFILE].name)} · ${relativeDate(s.createdAt)}`
     el.innerHTML = `
       <div class="history-item-main">
         <div class="history-item-title">${esc(s.title)}</div>
         <div class="history-item-meta">
           <span class="status-dot ${dot}"></span>
-          ${esc(SESSION_PROFILES[getSessionProfileId(s)]?.name || SESSION_PROFILES[DEFAULT_SESSION_PROFILE].name)} · ${relativeDate(s.createdAt)}
+          ${metadata}
         </div>
       </div>
       <button class="history-delete-btn" type="button" aria-label="Delete conversation" title="Delete conversation">×</button>`
@@ -1145,12 +1172,46 @@ function renderChat () {
   void loadToolsCount()
 
   if (s.messages.length === 0) {
-    chatArea.appendChild(buildWelcomeCard(getSessionProfileId(s)))
+    const welcome = buildWelcomeCard(getSessionProfileId(s))
+    applyWelcomeState(welcome, s)
+    chatArea.appendChild(welcome)
     return
   }
 
   s.messages.forEach(m => addBubble(m.role, m.content, m.toolEvents || [], m.modelEvents || [], m.attachments || []))
   scrollBottom()
+}
+
+function applyWelcomeState (card, session) {
+  const title = card.querySelector('h2')
+  const body = card.querySelector('p')
+  const status = card.querySelector('.welcome-status')
+  const profileConfig = getCurrentProfileConfig()
+  const provider = getProviderDefinition(profileConfig.providerId)
+  const needsProvider = !String(profileConfig.providerConfigs?.[profileConfig.providerId]?.baseUrl || '').trim() ||
+    (provider.requiresApiKey && !providerSecrets[getSecretScopeKey(getSessionProfileId(session), profileConfig.providerId)])
+  const backendOnline = diagnosticsState.backend.status === 'Online'
+  if (!backendOnline) {
+    if (title) title.textContent = 'Getting AgentDesk ready'
+    if (body) body.textContent = 'The local bridge is starting. Your provider and tools will be available in a moment.'
+    if (status) status.textContent = 'Starting local services…'
+    return
+  }
+  if (needsProvider) {
+    if (title) title.textContent = 'One quick setup step'
+    if (body) body.textContent = `Configure ${provider.name} for this profile in Settings, then return here to start.`
+    if (status) { status.textContent = 'Provider setup needed'; status.classList.add('error') }
+    return
+  }
+  if (title) title.textContent = SESSION_PROFILES[getSessionProfileId(session)]?.welcomeTitle || 'Ready to begin'
+  if (body) body.textContent = 'Ask a question, attach a note, or begin a guided reflection whenever you are ready.'
+  if (status) { status.textContent = 'Ready to begin'; status.classList.add('ready') }
+}
+
+function refreshWelcomeIfEmpty () {
+  const session = getSession(currentId)
+  const card = chatArea.querySelector('.welcome-card')
+  if (session && session.messages.length === 0 && card) applyWelcomeState(card, session)
 }
 
 function startSessionTitleEditing () {
@@ -1214,6 +1275,7 @@ function renderToolEventsHtml (toolEvents = []) {
     const summary = String(te.summary || te.result?.summary || '').trim()
     const errorMessage = String(te.result?.error?.message || '').trim()
     const detail = errorMessage || summary
+    const friendlyError = te.ok === false ? friendlyStatusMessage(detail) : detail
     const saveOutcome = te.tool_name === 'save_daily_reflection_to_notion'
       ? String(te.result?.data?.outcome || '').trim()
       : ''
@@ -1246,17 +1308,43 @@ function renderToolEventsHtml (toolEvents = []) {
         </section>`
     }
 
+    if (te.ok === true) {
+      return `
+        <details class="tool-activity-details">
+          <summary>${esc(friendlyToolLabel(te.tool_name, te.display_name))} completed</summary>
+          ${detail ? `<pre>${esc(detail)}</pre>` : ''}
+        </details>`
+    }
+
     return `
       <div class="tool-block">
         <div class="tool-block-label">
           <span class="tool-tick ${te.ok ? 'ok' : 'err'}">${te.ok ? '✓' : '✗'}</span>
-          Tool · ${esc(te.display_name || te.tool_name)}
+          ${esc(friendlyToolLabel(te.tool_name, te.display_name))}
         </div>
-        ${detail ? `<pre>${esc(detail)}</pre>` : ''}
+        ${detail ? `<pre>${esc(friendlyError)}</pre>` : ''}
+        ${te.ok === false && detail !== friendlyError ? `<details class="tool-error-details"><summary>Technical details</summary><pre>${esc(detail)}</pre></details>` : ''}
         ${saveStatus ? `<div class="tool-result-status">${esc(saveStatus)}</div>` : ''}
         ${pageLink}
       </div>`
   }).join('')
+}
+
+function friendlyToolLabel (toolName, fallback) {
+  if (toolName === 'save_daily_reflection_to_notion') return 'Notion reflection'
+  if (String(toolName || '').startsWith('mcp__notion__')) return 'Notion'
+  if (String(toolName || '').startsWith('mcp__')) return 'Connected tool'
+  return fallback || toolName || 'Tool'
+}
+
+function friendlyStatusMessage (message) {
+  const detail = String(message || '').trim()
+  const lower = detail.toLowerCase()
+  if (lower.includes('http error 400') || lower.includes('bad request')) return 'That request was not accepted. Review the information and try again.'
+  if (lower.includes('failed to fetch') || lower.includes('connection error')) return 'AgentDesk could not reach the service. Check your connection and try again.'
+  if (lower.includes('notion') && lower.includes('validation')) return 'Notion could not accept one of the reflection fields. Review the payload and try again.'
+  if (lower.includes('api key')) return 'This provider needs a valid API key before it can respond.'
+  return detail || 'Something did not complete. Please try again.'
 }
 
 function hasReflectionSaveEvent (toolEvents = []) {
@@ -1293,6 +1381,8 @@ async function approveReflectionReview (button) {
 
   button.disabled = true
   button.textContent = 'Saving…'
+  session.activity = 'Saving to Notion…'
+  renderSessions()
   try {
     const response = await fetch(`${API_BASE}/tools/run`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1303,6 +1393,8 @@ async function approveReflectionReview (button) {
     if (!data.ok || !data.tool_event) {
       button.disabled = false
       button.textContent = 'Save failed — try again'
+      delete session.activity
+      renderSessions()
       setToolbarStatus(answer, { tone: 'err' })
       return
     }
@@ -1311,11 +1403,16 @@ async function approveReflectionReview (button) {
     replacement.innerHTML = renderToolEventsHtml([data.tool_event])
     const completedCard = replacement.firstElementChild
     if (completedCard) card.replaceWith(completedCard)
+    refreshNotionTrustCue()
+    delete session.activity
+    renderSessions()
     setToolbarStatus(data.ok ? 'Reflection save confirmed.' : answer, { tone: data.ok ? 'ok' : 'err' })
   } catch (err) {
     setToolbarStatus(`Could not save the reflection: ${err.message}`, { tone: 'err' })
     button.disabled = false
     button.textContent = 'Approve & save to Notion'
+    delete session.activity
+    renderSessions()
   }
 }
 
@@ -1514,6 +1611,8 @@ async function handleSend () {
   focusUserInput()
 
   setLoading(true)
+  session.activity = directToolCommand ? 'Running tool…' : 'Thinking…'
+  renderSessions()
   showTyping()
 
   abortController = new AbortController()
@@ -1575,10 +1674,11 @@ async function handleSend () {
       if (!res.ok) {
         streamBubble.remove()
         const text = await res.text()
-        pushAgentMsg(session, `API error ${res.status}: ${text}`, [])
+        const errorMessage = friendlyStatusMessage(`API error ${res.status}: ${text}`)
+        pushAgentMsg(session, `${errorMessage}\n\n<details><summary>Technical details</summary>API error ${res.status}: ${text}</details>`, [])
         await notifyIfLongRunning({
           prompt,
-          content: `API error ${res.status}: ${text}`,
+          content: errorMessage,
           startedAt,
           ok: false,
         })
@@ -1633,10 +1733,11 @@ async function handleSend () {
     removeTyping()
     if (err.name === 'AbortError') return
     streamBubble.remove()
-    pushAgentMsg(session, `Connection error: ${err.message}`, [], [])
+    const errorMessage = friendlyStatusMessage(`Connection error: ${err.message}`)
+    pushAgentMsg(session, `${errorMessage}\n\n<details><summary>Technical details</summary>${err.message}</details>`, [], [])
     await notifyIfLongRunning({
       prompt,
-      content: `Connection error: ${err.message}`,
+      content: errorMessage,
       startedAt,
       ok: false,
     })
@@ -1645,6 +1746,8 @@ async function handleSend () {
       streamBubble.remove()
     }
     setLoading(false)
+    delete session.activity
+    renderSessions()
     abortController = null
   }
 }
@@ -1813,6 +1916,7 @@ function pushAgentMsg (session, content, toolEvents, modelEvents = []) {
 function setLoading (val) {
   isLoading = val
   userInput.readOnly = val
+  chatWorkingEl.classList.toggle('visible', val)
   sendBtn.style.display = val ? 'none' : 'flex'
   stopBtn.style.display = val ? 'flex' : 'none'
   if (val) startInputProgress('Opening stream…')
@@ -2085,10 +2189,14 @@ async function refreshNotionMcpStatus () {
   try {
     const status = await window.electronAPI.getMcpOAuthStatus('notion')
     notionMcpStatusEl.textContent = status.connected ? 'Connected securely through Notion OAuth' : 'Not connected'
+    notionStatusValueEl.textContent = status.connected ? 'Connected' : 'Not connected'
+    notionStatusValueEl.className = `agent-status-value ${status.connected ? 'live' : 'warn'}`
     notionMcpConnectBtn.textContent = status.connected ? 'Reconnect Notion' : 'Connect Notion'
     notionMcpDisconnectBtn.disabled = !status.connected
   } catch (err) {
     notionMcpStatusEl.textContent = err.message || 'Unable to check Notion connection'
+    notionStatusValueEl.textContent = 'Unavailable'
+    notionStatusValueEl.className = 'agent-status-value dead'
   }
 }
 
@@ -2282,6 +2390,7 @@ window.electronAPI.onBackendStatus(({ status }) => {
     })
   }
   renderDiagnostics()
+  refreshWelcomeIfEmpty()
 })
 
 async function loadToolsCount () {
@@ -2321,6 +2430,7 @@ async function loadToolsCount () {
     })
   }
   renderDiagnostics()
+  refreshWelcomeIfEmpty()
 }
 
 async function loadMcpStatus () {
